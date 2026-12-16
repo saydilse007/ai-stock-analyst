@@ -19,7 +19,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("📈 AI Stock Analyst")
-st.caption("India + USA • Stocks + ETFs • Fundamentals • Technicals • Valuation • Risk")
+st.caption("India + USA • Stocks + ETFs + Crypto • Fundamentals • Technicals • Valuation • Risk")
 
 with st.sidebar:
     st.header("Settings")
@@ -35,15 +35,23 @@ if refresh != "Off":
     st.markdown(f'<meta http-equiv="refresh" content="{seconds}">', unsafe_allow_html=True)
 
 def resolve_symbol(raw, market_choice):
+    """Accept plain Indian symbols; add provider suffix internally when needed."""
     s = raw.strip().upper()
     if not s: return ""
-    if market_choice == "India (NSE)":
-        return s if s.endswith(".NS") else s + ".NS"
-    if market_choice == "India (BSE)":
-        return s if s.endswith(".BO") else s + ".BO"
-    if market_choice == "USA":
-        return s
     if s.endswith((".NS", ".BO")): return s
+    if market_choice == "India (NSE)": return s + ".NS"
+    if market_choice == "India (BSE)": return s + ".BO"
+    if market_choice == "USA": return s
+    # Auto: first accept a valid unsuffixed US/provider ticker, then try NSE and BSE.
+    try:
+        h = yf.Ticker(s).history(period="5d", interval="1d")
+        if h is not None and not h.empty: return s
+    except Exception: pass
+    for candidate in (s + ".NS", s + ".BO"):
+        try:
+            h = yf.Ticker(candidate).history(period="5d", interval="1d")
+            if h is not None and not h.empty: return candidate
+        except Exception: pass
     return s
 
 def safe_num(x):
@@ -297,7 +305,7 @@ def analyse(symbol):
 
     return locals()
 
-ticker = st.text_input("Enter ticker symbol", placeholder="Examples: RELIANCE (India), AAPL (USA), SPY (ETF)")
+ticker = st.text_input("Enter ticker symbol", placeholder="Examples: RELIANCE, TCS, AAPL, SPY (no .NS needed)")
 go = st.button("Analyse ticker", type="primary", use_container_width=True)
 
 if go and ticker.strip():
@@ -391,9 +399,77 @@ if go and ticker.strip():
             st.caption("ETF note: many equity-fund fundamentals (ROE, debt/equity, P/E) are not meaningful at fund level. ETF-specific holdings, expense ratio and tracking error are not yet included in this MVP.")
         except Exception as e:
             st.error(str(e))
-            st.info("Try a valid symbol. India examples: RELIANCE.NS, TCS.NS, NIFTYBEES.NS. US examples: AAPL, MSFT, SPY, QQQ.")
+            st.info("Try a valid symbol. India examples: RELIANCE, TCS, NIFTYBEES (no .NS needed). US examples: AAPL, MSFT, SPY, QQQ.")
 elif go:
     st.warning("Please enter a ticker symbol.")
+
+st.divider()
+st.header("₿ Crypto Analyst")
+st.caption("Crypto prices and history are fetched through Yahoo Finance symbols (e.g. BTC-USD). Crypto fundamentals such as token unlocks, on-chain activity, exchange flows and tokenomics are not covered in this MVP.")
+crypto_presets = {
+    "Bitcoin (BTC)": "BTC-USD", "Ethereum (ETH)": "ETH-USD", "Solana (SOL)": "SOL-USD",
+    "XRP": "XRP-USD", "Dogecoin (DOGE)": "DOGE-USD", "BNB": "BNB-USD",
+    "Cardano (ADA)": "ADA-USD", "Avalanche (AVAX)": "AVAX-USD", "Chainlink (LINK)": "LINK-USD",
+    "Other / enter symbol": ""
+}
+crypto_choice = st.selectbox("Choose cryptocurrency", list(crypto_presets.keys()))
+crypto_custom = st.text_input("Or enter crypto ticker", placeholder="Examples: BTC-USD, ETH-USD, SOL-USD") if crypto_choice == "Other / enter symbol" else ""
+crypto_symbol = crypto_custom.strip().upper() if crypto_choice == "Other / enter symbol" else crypto_presets[crypto_choice]
+if st.button("Analyse cryptocurrency", type="primary", use_container_width=True):
+    if not crypto_symbol:
+        st.warning("Please choose or enter a crypto ticker.")
+    else:
+        with st.spinner(f"Fetching crypto market data for {crypto_symbol}..."):
+            try:
+                ct = yf.Ticker(crypto_symbol)
+                chist = ct.history(period="2y", interval="1d")
+                if chist is None or chist.empty:
+                    raise ValueError("Crypto price history unavailable. Check the Yahoo Finance ticker, e.g. BTC-USD.")
+                cc = chist["Close"].dropna()
+                cp = float(cc.iloc[-1]); cprev = float(cc.iloc[-2]) if len(cc) > 1 else None
+                cchg = cp / cprev - 1 if cprev else None
+                cdelta = cc.diff(); cgain = cdelta.clip(lower=0).rolling(14).mean(); closs = (-cdelta.clip(upper=0)).rolling(14).mean()
+                crsi_series = 100 - (100 / (1 + cgain / closs.replace(0, np.nan)))
+                crsi = safe_num(crsi_series.iloc[-1])
+                cema12 = cc.ewm(span=12, adjust=False).mean(); cema26 = cc.ewm(span=26, adjust=False).mean()
+                cmacd = cema12 - cema26; csignal = cmacd.ewm(span=9, adjust=False).mean()
+                cvol = safe_num(cc.pct_change().tail(30).std() * np.sqrt(365))
+                cret1y = safe_num(cp / cc.iloc[-min(len(cc), 365)] - 1) if len(cc) > 1 else None
+                csma50 = safe_num(cc.tail(50).mean()) if len(cc) >= 50 else None
+                csma200 = safe_num(cc.tail(200).mean()) if len(cc) >= 200 else None
+                cmacd_bull = bool(cmacd.iloc[-1] > csignal.iloc[-1])
+                if crsi is not None and crsi > 75: csignal_text = "Momentum stretched — wait for confirmation"
+                elif cp > (csma50 or cp) and cp > (csma200 or cp) and cmacd_bull: csignal_text = "Positive trend / watch for risk-managed entries"
+                elif cp < (csma50 or cp) and cp < (csma200 or cp): csignal_text = "Weak trend — elevated downside risk"
+                else: csignal_text = "Mixed signals — wait for confirmation"
+                st.subheader(f"{crypto_symbol} · Cryptocurrency")
+                st.caption(f"Latest available daily candle: {chist.index[-1]} · Retrieved: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}")
+                k1,k2,k3,k4 = st.columns(4)
+                k1.metric("Latest price (USD)", f"${cp:,.6f}", f"{cchg*100:.2f}%" if cchg is not None else None)
+                k2.metric("RSI (14)", f"{crsi:.1f}" if crsi is not None else "N/A")
+                k3.metric("1-year return", fmt_num(cret1y, True))
+                k4.metric("Annualised volatility", fmt_num(cvol, True))
+                st.info(csignal_text)
+                q1,q2,q3 = st.columns(3)
+                q1.metric("50-day average", fmt_num(csma50)); q2.metric("200-day average", fmt_num(csma200)); q3.metric("MACD", "Bullish" if cmacd_bull else "Bearish")
+                st.markdown("### Crypto price history")
+                st.line_chart(chist["Close"], height=280)
+                st.markdown("### Risk notes")
+                st.write("• Crypto assets can experience extreme volatility, liquidity gaps, exchange/custody risk and regulatory changes.")
+                st.write("• RSI, moving averages and MACD are historical indicators; they do not predict returns or guarantee entry/exit timing.")
+                st.write("• This screen does not assess tokenomics, smart-contract security, on-chain flows, proof-of-reserves or token unlock schedules.")
+                try:
+                    cnews = fetch_market_news(crypto_symbol)
+                    st.markdown("### Recent crypto headlines")
+                    if cnews:
+                        for item in cnews[:8]:
+                            st.write(f"**{item['Headline']}**")
+                            st.caption(f"{item['Date']} · {item['Publisher']} · Keyword screen: {item['Screen']}")
+                            if item.get("Link"): st.markdown(f"[Open original article]({item['Link']})")
+                    else: st.info("No crypto headlines were returned by the provider.")
+                except Exception: st.info("Crypto headlines are temporarily unavailable.")
+            except Exception as e:
+                st.error(str(e))
 
 st.divider()
 st.header("💼 Portfolio Manager")
@@ -401,6 +477,7 @@ st.caption("Add each holding's ticker, market, quantity and average buy price. L
 default_portfolio = pd.DataFrame([
     {"Ticker": "RELIANCE", "Market": "India NSE", "Quantity": 0.0, "Average Buy Price": 0.0},
     {"Ticker": "AAPL", "Market": "USA", "Quantity": 0.0, "Average Buy Price": 0.0},
+    {"Ticker": "BTC", "Market": "Crypto", "Quantity": 0.0, "Average Buy Price": 0.0},
 ])
 portfolio = st.data_editor(
     default_portfolio,
@@ -408,7 +485,7 @@ portfolio = st.data_editor(
     use_container_width=True,
     column_config={
         "Ticker": st.column_config.TextColumn("Ticker", required=True),
-        "Market": st.column_config.SelectboxColumn("Market", options=["India NSE", "India BSE", "USA"], required=True),
+        "Market": st.column_config.SelectboxColumn("Market", options=["India NSE", "India BSE", "USA", "Crypto"], required=True),
         "Quantity": st.column_config.NumberColumn("Quantity", min_value=0.0, step=1.0),
         "Average Buy Price": st.column_config.NumberColumn("Average Buy Price", min_value=0.0, step=0.01),
     },
@@ -427,6 +504,8 @@ if st.button("Refresh portfolio", type="secondary"):
             sym = raw if raw.endswith(".NS") else raw.removesuffix(".BO") + ".NS"
         elif mkt == "India BSE":
             sym = raw if raw.endswith(".BO") else raw.removesuffix(".NS") + ".BO"
+        elif mkt == "Crypto":
+            sym = raw if "-" in raw else raw + "-USD"
         else:
             sym = raw
         try:
