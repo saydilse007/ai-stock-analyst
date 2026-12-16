@@ -1,0 +1,462 @@
+
+import streamlit as st
+import yfinance as yf
+import pandas as pd
+import numpy as np
+import requests
+import os
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+st.set_page_config(page_title="AI Stock Analyst", page_icon="📈", layout="wide")
+st.markdown("""
+<style>
+.block-container {padding-top:1.2rem; max-width:1200px}
+[data-testid="stMetric"] {background:rgba(120,120,120,.08); padding:14px; border-radius:12px}
+.verdict {padding:16px;border-radius:12px;background:rgba(80,160,120,.12);border:1px solid rgba(80,160,120,.35)}
+.small {color: #888;font-size: .85rem}
+</style>
+""", unsafe_allow_html=True)
+
+st.title("📈 AI Stock Analyst")
+st.caption("India + USA • Stocks + ETFs • Fundamentals • Technicals • Valuation • Risk")
+
+with st.sidebar:
+    st.header("Settings")
+    market = st.selectbox("Market", ["Auto detect", "India (NSE)", "India (BSE)", "USA"])
+    style = st.multiselect("Analysis horizon", ["Long-term (1–5 years)", "Swing / short-term"], default=["Long-term (1–5 years)", "Swing / short-term"])
+    refresh = st.selectbox("Auto-refresh", ["Off", "1 minute", "5 minutes", "15 minutes"], index=1)
+    st.caption("Refresh frequency is best-effort. Provider rate limits and exchange delays apply.")
+    st.divider()
+    st.caption("Data source: Yahoo Finance via yfinance (unofficial access). Not exchange-certified real-time data.")
+
+if refresh != "Off":
+    seconds = {"1 minute":60, "5 minutes":300, "15 minutes":900}[refresh]
+    st.markdown(f'<meta http-equiv="refresh" content="{seconds}">', unsafe_allow_html=True)
+
+def resolve_symbol(raw, market_choice):
+    s = raw.strip().upper()
+    if not s: return ""
+    if market_choice == "India (NSE)":
+        return s if s.endswith(".NS") else s + ".NS"
+    if market_choice == "India (BSE)":
+        return s if s.endswith(".BO") else s + ".BO"
+    if market_choice == "USA":
+        return s
+    if s.endswith((".NS", ".BO")): return s
+    return s
+
+def safe_num(x):
+    try:
+        if x is None or pd.isna(x): return None
+        return float(x)
+    except Exception:
+        return None
+
+def fmt_num(x, pct=False):
+    if x is None: return "N/A"
+    if pct: return f"{x*100:.2f}%"
+    return f"{x:,.2f}"
+
+
+def catalyst_label(text):
+    """Transparent keyword screen only; not an AI or investment-grade sentiment model."""
+    t = (text or "").lower()
+    positive = ["beats estimates", "record revenue", "profit rises", "order win", "new contract", "dividend", "buyback", "upgrade", "approval", "expansion", "acquisition", "strong results"]
+    negative = ["misses estimates", "loss widens", "profit falls", "fraud", "investigation", "default", "downgrade", "resigns", "resignation", "penalty", "fine", "probe", "recall", "guidance cut", "debt concern"]
+    pos = [w for w in positive if w in t]
+    neg = [w for w in negative if w in t]
+    if pos and not neg: return "Potentially positive", "green"
+    if neg and not pos: return "Potentially negative", "red"
+    if pos and neg: return "Mixed / review", "orange"
+    return "Unclassified", "gray"
+
+def fetch_market_news(symbol):
+    """Third-party news discovery; publisher/link are shown and not represented as official filings."""
+    try:
+        items = yf.Ticker(symbol).news or []
+        out = []
+        for item in items[:12]:
+            content = item.get("content", item) if isinstance(item, dict) else {}
+            title = content.get("title") or item.get("title") or "Untitled"
+            provider = content.get("provider") or item.get("publisher") or {}
+            publisher = provider.get("displayName") if isinstance(provider, dict) else str(provider)
+            canonical = content.get("canonicalUrl") or {}
+            link = canonical.get("url") if isinstance(canonical, dict) else None
+            if not link:
+                link = item.get("link") or item.get("url")
+            pubdate = content.get("pubDate") or item.get("providerPublishTime")
+            if isinstance(pubdate, (int, float)):
+                pubdate = datetime.fromtimestamp(pubdate, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            label, _ = catalyst_label(title)
+            out.append({"Date": pubdate or "Date unavailable", "Headline": title, "Publisher": publisher or "Publisher unavailable", "Screen": label, "Link": link})
+        return out
+    except Exception:
+        return []
+
+def configured_sec_user_agent():
+    """Read SEC contact identity from Streamlit Secrets or environment without crashing if unset."""
+    try:
+        value = st.secrets.get("SEC_USER_AGENT", "")
+    except Exception:
+        value = ""
+    return str(value or os.environ.get("SEC_USER_AGENT", "")).strip()
+
+
+def fetch_sec_filings(symbol):
+    """Fetch actual filing metadata from SEC EDGAR for US-listed companies."""
+    # SEC asks automated clients to identify themselves with a real contact address.
+    # Configure SEC_USER_AGENT in Streamlit secrets, e.g. "MyStockResearchApp admin@example.com".
+    sec_user_agent = configured_sec_user_agent()
+    if not sec_user_agent:
+        return [], "SEC EDGAR requires a real identifying User-Agent with a contact email. Add SEC_USER_AGENT in Streamlit app settings before relying on automated filing retrieval."
+    headers = {"User-Agent": sec_user_agent, "Accept-Encoding": "gzip, deflate", "Host": "www.sec.gov"}
+    try:
+        mapping_url = "https://www.sec.gov/files/company_tickers.json"
+        mapping = requests.get(mapping_url, headers=headers, timeout=12).json()
+        match = next((v for v in mapping.values() if str(v.get("ticker", "")).upper() == symbol.upper()), None)
+        if not match:
+            return [], "SEC company-ticker mapping did not identify this symbol."
+        cik = str(match["cik_str"]).zfill(10)
+        data = requests.get(f"https://data.sec.gov/submissions/CIK{cik}.json", headers={**headers, "Host": "data.sec.gov"}, timeout=12).json()
+        recent = data.get("filings", {}).get("recent", {})
+        forms, dates, accessions, docs = (recent.get(k, []) for k in ("form", "filingDate", "accessionNumber", "primaryDocument"))
+        rows = []
+        for i, form in enumerate(forms[:100]):
+            if form not in {"10-K", "10-Q", "8-K", "6-K", "20-F", "S-1", "DEF 14A", "SC 13D", "SC 13G"}:
+                continue
+            accession = accessions[i].replace("-", "")
+            url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession}/{docs[i]}"
+            rows.append({"Filing date": dates[i], "Form": form, "Document": url})
+            if len(rows) >= 12: break
+        return rows, None
+    except Exception as exc:
+        return [], f"SEC EDGAR could not be reached right now: {exc}"
+
+def official_announcement_links(symbol):
+    clean = symbol.upper().replace(".NS", "").replace(".BO", "")
+    return {
+        "NSE corporate announcements": f"https://www.nseindia.com/companies-listing/corporate-filings-announcements",
+        "BSE corporate announcements": f"https://www.bseindia.com/corporates/ann.html",
+        "US SEC EDGAR company search": f"https://www.sec.gov/edgar/search/#/q={quote(clean)}"
+    }
+
+def analyse(symbol):
+    t = yf.Ticker(symbol)
+    hist = t.history(period="2y", interval="1d", auto_adjust=False)
+    info = {}
+    try: info = t.get_info()
+    except Exception: pass
+    if hist is None or hist.empty:
+        raise ValueError("Price history unavailable. Check the ticker and market suffix (e.g. RELIANCE.NS, AAPL).")
+    close = hist["Close"].dropna()
+    last = safe_num(close.iloc[-1])
+    prev = safe_num(close.iloc[-2]) if len(close)>1 else None
+    chg = (last/prev-1) if last and prev else None
+    sma20 = safe_num(close.tail(20).mean()) if len(close)>=20 else None
+    sma50 = safe_num(close.tail(50).mean()) if len(close)>=50 else None
+    sma200 = safe_num(close.tail(200).mean()) if len(close)>=200 else None
+    delta = close.diff()
+    gain = delta.clip(lower=0).rolling(14).mean()
+    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    rs = gain / loss.replace(0, np.nan)
+    rsi_series = 100 - (100/(1+rs))
+    rsi = safe_num(rsi_series.iloc[-1])
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    macd = ema12-ema26
+    signal = macd.ewm(span=9, adjust=False).mean()
+    macd_bull = bool(macd.iloc[-1] > signal.iloc[-1])
+    high52 = safe_num(close.tail(252).max())
+    low52 = safe_num(close.tail(252).min())
+    ret1y = safe_num(close.iloc[-1]/close.iloc[-min(len(close),252)]-1) if len(close)>1 else None
+    vol = safe_num(close.pct_change().tail(30).std()*np.sqrt(252))
+    market_cap = safe_num(info.get("marketCap"))
+    pe = safe_num(info.get("trailingPE"))
+    forward_pe = safe_num(info.get("forwardPE"))
+    pb = safe_num(info.get("priceToBook"))
+    roe = safe_num(info.get("returnOnEquity"))
+    profit_margin = safe_num(info.get("profitMargins"))
+    revenue_growth = safe_num(info.get("revenueGrowth"))
+    earnings_growth = safe_num(info.get("earningsGrowth"))
+    debt_equity = safe_num(info.get("debtToEquity"))
+    current_ratio = safe_num(info.get("currentRatio"))
+    dividend_yield = safe_num(info.get("dividendYield"))
+    target = safe_num(info.get("targetMeanPrice"))
+    upside = (target/last-1) if target and last else None
+
+    score = 50
+    reasons=[]
+    if roe is not None:
+        score += 8 if roe > .15 else (3 if roe > .08 else -5)
+        reasons.append(f"ROE {fmt_num(roe,True)}")
+    if profit_margin is not None:
+        score += 6 if profit_margin > .15 else (2 if profit_margin > .05 else -4)
+        reasons.append(f"Profit margin {fmt_num(profit_margin,True)}")
+    if revenue_growth is not None:
+        score += 6 if revenue_growth > .15 else (2 if revenue_growth > 0 else -5)
+        reasons.append(f"Revenue growth {fmt_num(revenue_growth,True)}")
+    if debt_equity is not None:
+        score += 5 if debt_equity < 50 else (-7 if debt_equity > 150 else 0)
+        reasons.append(f"Debt/equity {debt_equity:.1f}")
+    if pe is not None:
+        score += 3 if pe < 20 else (-5 if pe > 40 else 0)
+        reasons.append(f"Trailing P/E {pe:.1f}")
+    if last and sma200:
+        score += 7 if last > sma200 else -5
+    if rsi is not None:
+        score += 3 if 40 <= rsi <= 65 else (-3 if rsi > 75 else 0)
+    score = max(0,min(100,score))
+
+    trend_positive = (last>sma50 if sma50 else False) and (last>sma200 if sma200 else False) and macd_bull
+    overbought = rsi is not None and rsi > 72
+    if score >= 70 and trend_positive and not overbought:
+        verdict="BUY / ACCUMULATE"; color="green"
+    elif score >= 58 and not trend_positive:
+        verdict="WAIT FOR CONFIRMATION"; color="orange"
+    elif score < 42:
+        verdict="AVOID / HIGH RISK"; color="red"
+    elif overbought:
+        verdict="WAIT — EXTENDED"; color="orange"
+    else:
+        verdict="HOLD / WATCH"; color="blue"
+
+    # transparent, heuristic price zones, not a DCF fair value
+    buy_low = sma50 * .97 if sma50 else None
+    buy_high = sma50 * 1.01 if sma50 else None
+
+    # Explainable catalysts: each item is tied to a fetched metric or price signal.
+    upside_reasons, downside_reasons = [], []
+    is_etf = str(info.get("quoteType", "")).upper() in ("ETF", "MUTUALFUND")
+
+    if is_etf:
+        upside_reasons.append("ETF exposure may benefit if its underlying benchmark, sectors and major holdings rise; inspect the fund's holdings before investing.")
+        downside_reasons.append("ETF returns depend on its underlying holdings and benchmark; concentration, tracking difference and liquidity can hurt returns.")
+    else:
+        if revenue_growth is not None:
+            (upside_reasons if revenue_growth > 0.10 else downside_reasons).append(
+                f"Revenue growth is {revenue_growth*100:.1f}% — " +
+                ("healthy top-line expansion can support future earnings." if revenue_growth > 0.10 else "slow or negative sales growth can limit future earnings.")
+            )
+        if earnings_growth is not None:
+            (upside_reasons if earnings_growth > 0.10 else downside_reasons).append(
+                f"Earnings growth is {earnings_growth*100:.1f}% — " +
+                ("strong profit growth can improve valuation support." if earnings_growth > 0.10 else "weak/negative earnings growth is a downside risk.")
+            )
+        if profit_margin is not None:
+            (upside_reasons if profit_margin > 0.15 else downside_reasons).append(
+                f"Net profit margin is {profit_margin*100:.1f}% — " +
+                ("healthy margins may provide resilience." if profit_margin > 0.15 else "thin margins leave less room for cost or pricing shocks.")
+            )
+        if roe is not None:
+            (upside_reasons if roe > 0.15 else downside_reasons).append(
+                f"ROE is {roe*100:.1f}% — " +
+                ("strong return on equity can indicate efficient capital use." if roe > 0.15 else "low return on equity may indicate inefficient capital use.")
+            )
+        if debt_equity is not None:
+            (upside_reasons if debt_equity < 50 else downside_reasons).append(
+                f"Debt/equity is {debt_equity:.1f} — " +
+                ("relatively modest leverage may reduce balance-sheet risk." if debt_equity < 50 else "higher leverage can increase interest and refinancing risk.")
+            )
+        if pe is not None:
+            (upside_reasons if pe < 25 else downside_reasons).append(
+                f"Trailing P/E is {pe:.1f} — " +
+                ("valuation is not obviously stretched on this simple P/E screen." if pe < 25 else "a high P/E leaves less room for earnings disappointments.")
+            )
+        if forward_pe is not None and pe is not None and forward_pe < pe:
+            upside_reasons.append(f"Forward P/E ({forward_pe:.1f}) is below trailing P/E ({pe:.1f}); provider estimates imply earnings growth, but estimates can be wrong.")
+        if current_ratio is not None and current_ratio < 1:
+            downside_reasons.append(f"Current ratio is {current_ratio:.2f}; short-term assets may not comfortably cover short-term liabilities.")
+        if profit_margin is not None and profit_margin < 0:
+            downside_reasons.append("Reported profit margin is negative, indicating losses in the reported period.")
+
+    if target and last:
+        (upside_reasons if target > last else downside_reasons).append(
+            f"Provider analyst-consensus target is {target:.2f}, {abs((target/last-1)*100):.1f}% " +
+            ("above" if target > last else "below") +
+            " the latest price; analyst targets are estimates, not guarantees."
+        )
+    if sma50 and sma200:
+        if last > sma50 > sma200:
+            upside_reasons.append("Price is above both the 50-day and 200-day averages, with a positive moving-average structure.")
+        elif last < sma50 < sma200:
+            downside_reasons.append("Price is below both the 50-day and 200-day averages, signalling a weak longer-term trend.")
+    if rsi is not None:
+        if 45 <= rsi <= 65:
+            upside_reasons.append(f"RSI is {rsi:.1f}, a relatively neutral-to-positive zone that is not deeply overbought.")
+        elif rsi > 72:
+            downside_reasons.append(f"RSI is {rsi:.1f}; the price may be overextended and vulnerable to a pullback.")
+        elif rsi < 30:
+            downside_reasons.append(f"RSI is {rsi:.1f}; momentum is very weak. Oversold conditions can persist.")
+    if vol is not None and vol > 0.45:
+        downside_reasons.append(f"Annualised historical volatility is {vol*100:.1f}%, indicating substantial price swings.")
+    if not upside_reasons:
+        upside_reasons.append("Insufficient positive catalyst data was available from the selected data provider.")
+    if not downside_reasons:
+        downside_reasons.append("No major downside flag was detected in the available fields; this does not mean the investment is risk-free.")
+
+    return locals()
+
+ticker = st.text_input("Enter ticker symbol", placeholder="Examples: RELIANCE (India), AAPL (USA), SPY (ETF)")
+go = st.button("Analyse ticker", type="primary", use_container_width=True)
+
+if go and ticker.strip():
+    symbol = resolve_symbol(ticker, market)
+    with st.spinner(f"Fetching data for {symbol}..."):
+        try:
+            d = analyse(symbol)
+            info = d["info"]
+            st.subheader(f"{info.get('longName') or symbol}  ·  {symbol}")
+            st.caption(f"Last price date: {d['hist'].index[-1]} | Data retrieved: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}")
+            c1,c2,c3,c4 = st.columns(4)
+            c1.metric("Last price", fmt_num(d["last"]), fmt_num(d["chg"],True) if d["chg"] is not None else None)
+            c2.metric("Rule-based score", f"{d['score']}/100")
+            c3.metric("Analyst target upside", fmt_num(d["upside"],True))
+            c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
+            st.markdown(f'<div class="verdict"><h3 style="margin:0;color:{d["color"]}">{d["verdict"]}</h3><p style="margin:.35rem 0 0">Automated screening signal — not a personalised investment recommendation.</p></div>', unsafe_allow_html=True)
+            st.caption("Score is a transparent heuristic, not a trained AI model. Missing fields are excluded, not assumed to be zero.")
+            left,right=st.columns(2)
+            with left:
+                st.markdown("### Fundamentals & valuation")
+                rows=[
+                    ("Market cap", d["market_cap"]),("Trailing P/E",d["pe"]),("Forward P/E",d["forward_pe"]),
+                    ("Price / Book",d["pb"]),("ROE",d["roe"]),("Profit margin",d["profit_margin"]),
+                    ("Revenue growth",d["revenue_growth"]),("Earnings growth",d["earnings_growth"]),
+                    ("Debt / equity",d["debt_equity"]),("Current ratio",d["current_ratio"]),("Dividend yield",d["dividend_yield"])
+                ]
+                for label,val in rows:
+                    if label in ("ROE","Profit margin","Revenue growth","Earnings growth","Dividend yield"):
+                        st.write(f"**{label}:** {fmt_num(val,True)}")
+                    elif label=="Market cap":
+                        st.write(f"**{label}:** {f'{val:,.0f}' if val else 'N/A'}")
+                    else:
+                        st.write(f"**{label}:** {fmt_num(val)}")
+            with right:
+                st.markdown("### Technical & entry signals")
+                for label,val in [("SMA 20",d["sma20"]),("SMA 50",d["sma50"]),("SMA 200",d["sma200"]),("RSI 14",d["rsi"]),("52-week high",d["high52"]),("52-week low",d["low52"]),("1-year return",d["ret1y"])]:
+                    pct = label=="1-year return"
+                    st.write(f"**{label}:** {fmt_num(val,pct)}")
+                st.write(f"**MACD:** {'Bullish' if d['macd_bull'] else 'Bearish'}")
+                if d["buy_low"] and d["buy_high"]:
+                    st.info(f"Indicative pullback watch zone: {d['buy_low']:.2f} – {d['buy_high']:.2f} (based on 50-day average; not intrinsic value)")
+            st.markdown("### Price history")
+            st.line_chart(d["hist"]["Close"], height=260)
+            st.markdown("### What the system found")
+            for r in d["reasons"]: st.write("• "+r)
+
+            st.markdown("### Why could it go UP?")
+            for r in d["upside_reasons"]:
+                st.success(r)
+            st.markdown("### Why could it go DOWN?")
+            for r in d["downside_reasons"]:
+                st.warning(r)
+            st.caption("Catalysts above are generated from available financial and price metrics. They are not proof of future performance.")
+
+            st.markdown("### 📰 Verified news, company announcements & regulatory filings")
+            st.caption("Official filings are sourced from SEC EDGAR where available. India exchange links open official NSE/BSE announcement portals. Third-party headlines are clearly separated and are not treated as official disclosures.")
+            news_items = fetch_market_news(symbol)
+            if news_items:
+                st.markdown("**Recent market news (third-party publishers)**")
+                for item in news_items:
+                    st.write(f"**{item['Headline']}**")
+                    st.caption(f"{item['Date']} · {item['Publisher']} · Keyword screen: {item['Screen']}")
+                    if item.get("Link"):
+                        st.markdown(f"[Open original article]({item['Link']})")
+                    st.divider()
+            else:
+                st.info("No third-party headlines were returned by the provider for this ticker.")
+
+            if not symbol.endswith((".NS", ".BO")):
+                filings, filing_error = fetch_sec_filings(symbol)
+                st.markdown("**Official US regulatory filings — SEC EDGAR**")
+                if not configured_sec_user_agent():
+                    st.caption("Admin setup needed: set SEC_USER_AGENT to an app identifier plus a real contact email in Streamlit Secrets.")
+                if filings:
+                    st.dataframe(pd.DataFrame(filings), use_container_width=True, hide_index=True, column_config={"Document": st.column_config.LinkColumn("Official SEC document")})
+                else:
+                    st.info(filing_error or "No supported recent SEC filing was found for this ticker.")
+            else:
+                st.markdown("**Official India company announcements / exchange disclosures**")
+                st.write("Use the official exchange portals to search the company name or symbol. The MVP links to the official portals rather than scraping exchange data that may be blocked or incomplete.")
+
+            official_links = official_announcement_links(symbol)
+            l1, l2, l3 = st.columns(3)
+            l1.markdown(f"[NSE announcements]({official_links['NSE corporate announcements']})")
+            l2.markdown(f"[BSE announcements]({official_links['BSE corporate announcements']})")
+            l3.markdown(f"[SEC EDGAR search]({official_links['US SEC EDGAR company search']})")
+            st.warning("Important: headline labels are a simple keyword screen, not verified sentiment or proof of impact. Always open the original source and check publication date, issuer identity, context and whether the disclosure is material. Third-party news may be inaccurate or duplicated.")
+
+            st.markdown("### Scenario analysis")
+            st.write("A defensible bear/base/bull target requires a forecast model and verified estimates. This first version shows analyst-consensus upside only when the provider supplies a target; it does not fabricate a target.")
+            st.caption("ETF note: many equity-fund fundamentals (ROE, debt/equity, P/E) are not meaningful at fund level. ETF-specific holdings, expense ratio and tracking error are not yet included in this MVP.")
+        except Exception as e:
+            st.error(str(e))
+            st.info("Try a valid symbol. India examples: RELIANCE.NS, TCS.NS, NIFTYBEES.NS. US examples: AAPL, MSFT, SPY, QQQ.")
+elif go:
+    st.warning("Please enter a ticker symbol.")
+
+st.divider()
+st.header("💼 Portfolio Manager")
+st.caption("Add each holding's ticker, market, quantity and average buy price. Latest available quotes and unrealised P/L are fetched automatically when you click Refresh portfolio.")
+default_portfolio = pd.DataFrame([
+    {"Ticker": "RELIANCE", "Market": "India NSE", "Quantity": 0.0, "Average Buy Price": 0.0},
+    {"Ticker": "AAPL", "Market": "USA", "Quantity": 0.0, "Average Buy Price": 0.0},
+])
+portfolio = st.data_editor(
+    default_portfolio,
+    num_rows="dynamic",
+    use_container_width=True,
+    column_config={
+        "Ticker": st.column_config.TextColumn("Ticker", required=True),
+        "Market": st.column_config.SelectboxColumn("Market", options=["India NSE", "India BSE", "USA"], required=True),
+        "Quantity": st.column_config.NumberColumn("Quantity", min_value=0.0, step=1.0),
+        "Average Buy Price": st.column_config.NumberColumn("Average Buy Price", min_value=0.0, step=0.01),
+    },
+    key="portfolio_editor",
+)
+if st.button("Refresh portfolio", type="secondary"):
+    rows, total_cost, total_value = [], 0.0, 0.0
+    for _, p in portfolio.iterrows():
+        raw = str(p.get("Ticker", "")).strip().upper()
+        qty = safe_num(p.get("Quantity")) or 0
+        avg = safe_num(p.get("Average Buy Price")) or 0
+        if not raw or qty <= 0:
+            continue
+        mkt = str(p.get("Market", "USA"))
+        if mkt == "India NSE":
+            sym = raw if raw.endswith(".NS") else raw.removesuffix(".BO") + ".NS"
+        elif mkt == "India BSE":
+            sym = raw if raw.endswith(".BO") else raw.removesuffix(".NS") + ".BO"
+        else:
+            sym = raw
+        try:
+            q = yf.Ticker(sym).history(period="5d", interval="1d")
+            if q.empty:
+                raise ValueError("Quote unavailable")
+            price = float(q["Close"].dropna().iloc[-1])
+            cost = qty * avg
+            value = qty * price
+            pnl = value - cost
+            total_cost += cost
+            total_value += value
+            rows.append({"Ticker": sym, "Quantity": qty, "Avg cost": avg, "Latest price": price,
+                         "Invested value": cost, "Market value": value, "Unrealised P/L": pnl,
+                         "P/L %": (pnl/cost*100) if cost else None})
+        except Exception as ex:
+            rows.append({"Ticker": sym, "Error": str(ex)})
+    if rows:
+        out = pd.DataFrame(rows)
+        st.dataframe(out, use_container_width=True, hide_index=True)
+        if total_cost:
+            pnl_total = total_value - total_cost
+            a,b,c = st.columns(3)
+            a.metric("Invested value", f"{total_cost:,.2f}")
+            b.metric("Current value", f"{total_value:,.2f}")
+            c.metric("Unrealised P/L", f"{pnl_total:,.2f}", f"{pnl_total/total_cost*100:.2f}%")
+            st.caption("Portfolio totals are meaningful only when all holdings are in the same currency. This MVP does not convert INR and USD.")
+    else:
+        st.info("Add at least one holding with quantity greater than zero, then refresh.")
+st.caption("Portfolio entries are held in the current app session; this MVP does not yet provide permanent cloud storage, tax-lot accounting or currency conversion.")
+
+st.divider()
+st.caption("Important: For research and education only. Not financial advice. Data may be delayed, incomplete, revised or unavailable. Yahoo Finance/yfinance is unofficial and is not a guaranteed real-time or licensed market-data feed. Never trade solely on this score.")
