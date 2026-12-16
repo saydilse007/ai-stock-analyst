@@ -31,3 +31,7 @@ Push the contents of this folder to the root of a GitHub repository, then deploy
 - India exchange announcements link to official portals rather than being automatically ingested. SEC filing retrieval requires a valid identifying `SEC_USER_AGENT` secret with a contact email.
 
 For research and education only. Not financial advice.
+
+
+### Crypto INR display (V5 update)
+Crypto analysis displays both USD and indicative INR prices using the latest available Yahoo Finance USD/INR reference rate. The crypto history chart can be switched between INR and USD. INR conversions are indicative and are not exchange execution prices; quote timestamps may differ.

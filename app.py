@@ -442,18 +442,32 @@ if st.button("Analyse cryptocurrency", type="primary", use_container_width=True)
                 elif cp > (csma50 or cp) and cp > (csma200 or cp) and cmacd_bull: csignal_text = "Positive trend / watch for risk-managed entries"
                 elif cp < (csma50 or cp) and cp < (csma200 or cp): csignal_text = "Weak trend — elevated downside risk"
                 else: csignal_text = "Mixed signals — wait for confirmation"
+                # Convert USD-denominated crypto quotes to INR using the latest
+                # available USD/INR FX quote from Yahoo Finance.
+                fx_hist = yf.Ticker("USDINR=X").history(period="5d", interval="1d")
+                if fx_hist is None or fx_hist.empty or fx_hist["Close"].dropna().empty:
+                    raise ValueError("USD/INR exchange rate is unavailable, so INR conversion cannot be shown right now.")
+                usd_inr = float(fx_hist["Close"].dropna().iloc[-1])
+                cp_inr = cp * usd_inr
+                csma50_inr = csma50 * usd_inr if csma50 is not None else None
+                csma200_inr = csma200 * usd_inr if csma200 is not None else None
                 st.subheader(f"{crypto_symbol} · Cryptocurrency")
-                st.caption(f"Latest available daily candle: {chist.index[-1]} · Retrieved: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}")
-                k1,k2,k3,k4 = st.columns(4)
+                st.caption(f"Latest available daily candle: {chist.index[-1]} · USD/INR reference rate: ₹{usd_inr:,.4f} · Retrieved: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}")
+                k1,k2,k3,k4,k5 = st.columns(5)
                 k1.metric("Latest price (USD)", f"${cp:,.6f}", f"{cchg*100:.2f}%" if cchg is not None else None)
-                k2.metric("RSI (14)", f"{crsi:.1f}" if crsi is not None else "N/A")
-                k3.metric("1-year return", fmt_num(cret1y, True))
-                k4.metric("Annualised volatility", fmt_num(cvol, True))
+                k2.metric("Latest price (INR)", f"₹{cp_inr:,.2f}", f"{cchg*100:.2f}%" if cchg is not None else None)
+                k3.metric("RSI (14)", f"{crsi:.1f}" if crsi is not None else "N/A")
+                k4.metric("1-year return", fmt_num(cret1y, True))
+                k5.metric("Annualised volatility", fmt_num(cvol, True))
                 st.info(csignal_text)
-                q1,q2,q3 = st.columns(3)
-                q1.metric("50-day average", fmt_num(csma50)); q2.metric("200-day average", fmt_num(csma200)); q3.metric("MACD", "Bullish" if cmacd_bull else "Bearish")
+                q1,q2,q3,q4 = st.columns(4)
+                q1.metric("50-day average (USD)", fmt_num(csma50)); q2.metric("50-day average (INR)", f"₹{csma50_inr:,.2f}" if csma50_inr is not None else "N/A")
+                q3.metric("200-day average (INR)", f"₹{csma200_inr:,.2f}" if csma200_inr is not None else "N/A"); q4.metric("MACD", "Bullish" if cmacd_bull else "Bearish")
                 st.markdown("### Crypto price history")
-                st.line_chart(chist["Close"], height=280)
+                chart_currency = st.radio("Chart currency", ["INR (₹)", "USD ($)"], horizontal=True, key="crypto_chart_currency")
+                chart_series = chist["Close"] * usd_inr if chart_currency == "INR (₹)" else chist["Close"]
+                st.line_chart(chart_series.rename(f"Price ({chart_currency})"), height=280)
+                st.caption("INR values are indicative conversions using the latest available USD/INR reference rate, not an INR exchange execution price. FX rate and crypto quote timestamps may differ.")
                 st.markdown("### Risk notes")
                 st.write("• Crypto assets can experience extreme volatility, liquidity gaps, exchange/custody risk and regulatory changes.")
                 st.write("• RSI, moving averages and MACD are historical indicators; they do not predict returns or guarantee entry/exit timing.")
