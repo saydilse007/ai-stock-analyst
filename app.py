@@ -25,7 +25,7 @@ with st.sidebar:
     st.header("Settings")
     market = st.selectbox("Market", ["Auto detect", "India (NSE)", "India (BSE)", "USA"])
     style = st.multiselect("Analysis horizon", ["Long-term (1–5 years)", "Swing / short-term"], default=["Long-term (1–5 years)", "Swing / short-term"])
-    refresh = st.selectbox("Auto-refresh", ["Off", "1 minute", "5 minutes", "15 minutes"], index=1)
+    refresh = st.selectbox("Auto-refresh", ["Off", "1 minute", "5 minutes", "15 minutes"], index=0)
     st.caption("Refresh frequency is best-effort. Provider rate limits and exchange delays apply.")
     st.divider()
     st.caption("Data source: Yahoo Finance via yfinance (unofficial access). Not exchange-certified real-time data.")
