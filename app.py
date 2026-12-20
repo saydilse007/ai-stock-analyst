@@ -1,5 +1,6 @@
 
 import streamlit as st
+from streamlit_searchbox import st_searchbox
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -48,14 +49,21 @@ h1,h2,h3,h4{color:#103f33!important;letter-spacing:-.025em}
 [data-testid="stAlert"]{border-radius:13px}
 div[data-testid="stHorizontalBlock"]{gap:1rem}
 hr{border-color:#e1e9e2}
+.dash-card{background:#fff;border:1px solid #e2e9e2;border-radius:18px;padding:18px 19px;min-height:132px;box-shadow:0 7px 20px rgba(10,55,40,.055)}
+.dash-kicker{font-size:.72rem;font-weight:850;letter-spacing:.075em;color:#71847b;text-transform:uppercase}
+.dash-number{font-size:1.65rem;font-weight:850;color:#073d32;margin-top:13px;line-height:1.2}
+.dash-sub{font-size:.82rem;color:#829188;margin-top:7px}
+.ai-panel{background:linear-gradient(145deg,#fff,#f2f8ef);border:1px solid #e2e9e2;border-radius:20px;padding:20px;min-height:280px;box-shadow:0 7px 20px rgba(10,55,40,.055)}
+.ai-orb{width:68px;height:68px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#d5ff9c,#8fdf54 48%,#0b5544 100%);margin:5px auto 14px;box-shadow:0 8px 22px rgba(89,169,74,.22)}
+.quick-chip{display:inline-block;background:#eef7e9;border:1px solid #d8ebce;color:#245b3e;border-radius:22px;padding:6px 10px;margin:3px;font-size:.74rem;font-weight:700}
 </style>
 """, unsafe_allow_html=True)
 
-brand_left, brand_right = st.columns([3, 2])
-with brand_left:
-    st.markdown("<div style='font-size:1.95rem;font-weight:850;color:#073d32;letter-spacing:-.04em'>◩ AI Stock Analyst</div><div style='color:#7a8b82;font-size:.88rem;margin-top:2px'>Research workspace · Stocks · ETFs · Crypto</div>", unsafe_allow_html=True)
-with brand_right:
-    st.markdown("<div style='text-align:right;padding-top:10px;color:#72847b;font-size:.82rem'>MARKET RESEARCH DESK &nbsp; • &nbsp; INDIA + GLOBAL</div>", unsafe_allow_html=True)
+head_a, head_b = st.columns([3, 2])
+with head_a:
+    st.markdown("<div style='font-size:2rem;font-weight:900;color:#073d32;letter-spacing:-.045em;line-height:1.15'>📈 AI Stock Analyst</div><div style='color:#7a8b82;font-size:.86rem;margin-top:5px'>Your personal investment research workspace</div>", unsafe_allow_html=True)
+with head_b:
+    st.markdown("<div style='text-align:right;padding-top:12px;color:#72847b;font-size:.78rem;font-weight:700;letter-spacing:.06em'>INDIA + GLOBAL MARKETS<br>STOCKS · ETFs · CRYPTO</div>", unsafe_allow_html=True)
 
 with st.sidebar:
     st.markdown("<div style='font-size:1.45rem;font-weight:850;color:#fff'>◩ Investor Desk</div><div style='font-size:.78rem;color:#b8d0c5;margin-bottom:18px'>Your market workspace</div>", unsafe_allow_html=True)
@@ -482,19 +490,28 @@ overview_tab, stocks_tab, etfs_tab, crypto_tab, portfolio_tab, reports_tab = st.
     ["Overview", "Stocks", "ETFs", "Crypto", "Portfolio", "Reports"]
 )
 with overview_tab:
-    st.markdown("## Your investment overview")
-    st.caption("A clean research home for market monitoring. Add holdings in Portfolio and open an asset tab for deeper analysis.")
-    ov1, ov2, ov3, ov4 = st.columns(4)
-    ov1.markdown("<div class='dash-card'><div class='dash-kicker'>RESEARCH COVERAGE</div><div class='dash-number'>Stocks</div><div class='dash-sub'>India + US equities</div></div>", unsafe_allow_html=True)
-    ov2.markdown("<div class='dash-card'><div class='dash-kicker'>FUND RESEARCH</div><div class='dash-number'>ETFs</div><div class='dash-sub'>Costs, category & risk</div></div>", unsafe_allow_html=True)
-    ov3.markdown("<div class='dash-card'><div class='dash-kicker'>DIGITAL ASSETS</div><div class='dash-number'>Crypto</div><div class='dash-sub'>Price, momentum & volatility</div></div>", unsafe_allow_html=True)
-    ov4.markdown("<div class='dash-card'><div class='dash-kicker'>PORTFOLIO</div><div class='dash-number'>Holdings</div><div class='dash-sub'>Track P/L in one place</div></div>", unsafe_allow_html=True)
-    st.markdown("### Research workflow")
-    c1,c2,c3 = st.columns(3)
-    c1.markdown("<div class='section-card'><b>01 · Discover</b><p>Use live search to find a company, ETF or crypto asset.</p></div>", unsafe_allow_html=True)
-    c2.markdown("<div class='section-card'><b>02 · Understand</b><p>Review valuation, fundamentals, trend, news and key risks.</p></div>", unsafe_allow_html=True)
-    c3.markdown("<div class='section-card'><b>03 · Track</b><p>Add holdings and compare invested value with current value.</p></div>", unsafe_allow_html=True)
-    st.info("Market data is provided by Yahoo Finance through yfinance and may be delayed, incomplete or unavailable. This is a research tool, not an execution platform.")
+    st.markdown("## Overview")
+    st.caption("A single place to discover investments, understand risk and monitor your portfolio.")
+    top1, top2, top3, top4 = st.columns(4)
+    top1.markdown("<div class='dash-card'><div class='dash-kicker'>MARKET COVERAGE</div><div class='dash-number'>India + USA</div><div class='dash-sub'>Equities and global listings</div></div>", unsafe_allow_html=True)
+    top2.markdown("<div class='dash-card'><div class='dash-kicker'>ASSET CLASSES</div><div class='dash-number'>3</div><div class='dash-sub'>Stocks · ETFs · Crypto</div></div>", unsafe_allow_html=True)
+    top3.markdown("<div class='dash-card'><div class='dash-kicker'>ANALYSIS TOOLS</div><div class='dash-number'>20+</div><div class='dash-sub'>Valuation, trend and risk metrics</div></div>", unsafe_allow_html=True)
+    top4.markdown("<div class='dash-card'><div class='dash-kicker'>PORTFOLIO</div><div class='dash-number'>Your holdings</div><div class='dash-sub'>Track positions in Portfolio</div></div>", unsafe_allow_html=True)
+
+    left, right = st.columns([1.55, 1])
+    with left:
+        st.markdown("### Research workspace")
+        r1, r2 = st.columns(2)
+        r1.markdown("<div class='dash-card'><div class='dash-kicker'>01 · EQUITIES</div><div class='dash-number'>Stocks</div><div class='dash-sub'>Company financials, valuation, technical signals, analyst targets and news.</div></div>", unsafe_allow_html=True)
+        r2.markdown("<div class='dash-card'><div class='dash-kicker'>02 · FUNDS</div><div class='dash-number'>ETFs</div><div class='dash-sub'>Expense ratio, fund category, assets, yield, returns and risk.</div></div>", unsafe_allow_html=True)
+        r3, r4 = st.columns(2)
+        r3.markdown("<div class='dash-card'><div class='dash-kicker'>03 · DIGITAL ASSETS</div><div class='dash-number'>Crypto</div><div class='dash-sub'>Price history, momentum, volatility and market context.</div></div>", unsafe_allow_html=True)
+        r4.markdown("<div class='dash-card'><div class='dash-kicker'>04 · TRACKING</div><div class='dash-number'>Portfolio</div><div class='dash-sub'>Holdings, average cost, current value and profit/loss.</div></div>", unsafe_allow_html=True)
+        st.markdown("### How to use the research desk")
+        st.markdown("<div class='section-card'><b>Discover</b> — Search an instrument using live suggestions.<br><br><b>Analyse</b> — Review valuation, fundamentals, technical trend and downside risks.<br><br><b>Track</b> — Add positions to your portfolio and monitor performance.</div>", unsafe_allow_html=True)
+    with right:
+        st.markdown("<div class='ai-panel'><div style='font-weight:800;color:#18332c'>AI Research Assistant</div><div class='ai-orb'></div><div style='text-align:center;font-size:1.05rem;font-weight:800;color:#173d31'>What would you like to understand?</div><div style='text-align:center;color:#809087;font-size:.8rem;margin:8px 0 14px'>Choose a research topic to get started</div><div style='text-align:center'><span class='quick-chip'>Valuation</span><span class='quick-chip'>Risk</span><span class='quick-chip'>ETF costs</span><span class='quick-chip'>Technical trend</span></div><div style='margin-top:18px;padding:12px;background:#f5f7f4;border:1px solid #e4eae5;border-radius:12px;color:#829188;font-size:.82rem'>Research assistant panel preview. Explanations are available within each asset analysis.</div></div>", unsafe_allow_html=True)
+        st.markdown("<div class='section-card'><b>Data quality note</b><p style='font-size:.82rem'>Prices and fundamentals are sourced from Yahoo Finance via yfinance. Data may be delayed or incomplete.</p></div>", unsafe_allow_html=True)
 
 with stocks_tab:
     st.markdown("## Stock research")

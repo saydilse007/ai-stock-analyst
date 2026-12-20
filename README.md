@@ -1,4 +1,4 @@
-# AI Stock Analyst V11 — UI & Signal Display Update
+# AI Stock Analyst V12 — UI & Signal Display Update
 
 Streamlit research dashboard for India and US stocks/ETFs plus crypto.
 
