@@ -1,23 +1,17 @@
-# AI Stock Analyst V6
+# AI Stock Analyst V6 — UI & Signal Display Update
 
-Streamlit research dashboard for India/US equities, ETFs and selected crypto assets.
+Streamlit research dashboard for India and US stocks/ETFs plus crypto.
 
-## V6 changes
-- Company-name and ticker search suggestions via Yahoo Finance search results (provider availability may vary).
-- Indian NSE/BSE suffixes remain internal when users type plain symbols.
-- MACD momentum and analyst-target upside are shown as separate signals, with a warning when they disagree.
-- Technical pullback watch zone uses SMA20/SMA50 and ATR, with support/resistance references; no zone is shown when data is insufficient.
-- Debt/equity from Yahoo Finance is normalized from its percentage-style field to a conventional ratio (x), and is clearly labelled.
-- Revised explainable weighted score with component coverage count; missing data is excluded rather than treated as zero.
-
-## Run locally
-```bash
-pip install -r requirements.txt
-streamlit run app.py
-```
+## What's updated
+- Cleaner dashboard styling and more readable metric cards.
+- Explicit screening decision card with BUY SETUP WATCH / WAIT / HOLD / SELL-REDUCE WATCH labels.
+- Separate fundamental upside, MACD momentum and indicative buy-zone cards so conflicting signals are not merged.
+- Missing values are displayed as `N/A` / `Not available`; blank or `None` values are filtered from score and catalyst lists.
+- Buy-zone display is withheld when price history / ATR is insufficient rather than inventing a range.
+- SELL / REDUCE is a risk-screening flag, not an instruction to place an order.
 
 ## Deploy
-Push `app.py`, `requirements.txt`, `README.md`, `.streamlit/config.toml`, and `.gitignore` to GitHub. In Streamlit Community Cloud select the repository, `main` branch and `app.py`.
+Replace `app.py`, `requirements.txt`, and `README.md` in the existing GitHub repository, commit to `main`, and let Streamlit Community Cloud rebuild.
 
-## Data and limitations
-Yahoo Finance through yfinance is unofficial and may be delayed, incomplete, revised, rate-limited or unavailable. Company search suggestions depend on provider search coverage. Debt/equity is not comparable across all sectors; banks and financial institutions require sector-specific analysis. The score and entry zone are heuristic screening aids, not investment recommendations, intrinsic value estimates, or guarantees. Buy zones are historical technical references only. News keyword screens are not fact-checking.
+## Limitations
+Market data is obtained through Yahoo Finance via yfinance (unofficial access; not exchange-certified real-time). Scores and signals are heuristic screens, not trained AI predictions or personalised investment advice. Validate outputs against official filings and exchange data before making decisions.

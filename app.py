@@ -11,10 +11,15 @@ from urllib.parse import quote
 st.set_page_config(page_title="AI Stock Analyst", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
-.block-container {padding-top:1.2rem; max-width:1200px}
-[data-testid="stMetric"] {background:rgba(120,120,120,.08); padding:14px; border-radius:12px}
-.verdict {padding:16px;border-radius:12px;background:rgba(80,160,120,.12);border:1px solid rgba(80,160,120,.35)}
-.small {color: #888;font-size: .85rem}
+.block-container {padding-top:1.25rem; max-width:1320px}
+[data-testid="stMetric"] {background:rgba(120,120,120,.07); padding:16px 18px; border:1px solid rgba(120,120,120,.12); border-radius:16px}
+.verdict {padding:20px 22px;border-radius:16px;background:rgba(80,160,120,.10);border:1px solid rgba(80,160,120,.28);margin:10px 0 16px}
+.signal-card {padding:18px 20px;border-radius:16px;border:1px solid rgba(120,120,120,.18);background:rgba(120,120,120,.045);min-height:118px}
+.signal-title {font-size:.82rem;opacity:.72;margin-bottom:7px}
+.signal-value {font-size:1.35rem;font-weight:750;line-height:1.25}
+.signal-note {font-size:.86rem;opacity:.78;margin-top:8px}
+.section-card {padding:14px 16px;border-radius:14px;border:1px solid rgba(120,120,120,.14);margin:8px 0}
+.small {color:#888;font-size:.85rem}
 </style>
 """, unsafe_allow_html=True)
 
@@ -63,8 +68,23 @@ def safe_num(x):
 
 def fmt_num(x, pct=False):
     if x is None: return "N/A"
+    try:
+        if pd.isna(x): return "N/A"
+    except Exception:
+        pass
     if pct: return f"{x*100:.2f}%"
     return f"{x:,.2f}"
+
+def display_value(x, pct=False, currency=False):
+    if x is None:
+        return "Not available"
+    try:
+        if pd.isna(x):
+            return "Not available"
+    except Exception:
+        pass
+    if currency: return f"{x:,.2f}"
+    return fmt_num(x, pct)
 
 
 def catalyst_label(text):
@@ -172,7 +192,14 @@ def search_instruments(query, market_choice):
             continue
         if market_choice == "USA" and (symbol.endswith((".NS", ".BO")) or exch in {"NSI", "BSE"}):
             continue
-        found.append({"label": f"{name} · {symbol} · {qt or 'Instrument'}", "symbol": symbol})
+        found.append({"label": f"{name} · {symbol} · {qt or 'Instrument'}", "symbol": symbol, "name": str(name)})
+    # In Auto detect, rank Indian listings first for common Indian company-name searches.
+    # Keep the full provider result list available, but avoid US lookalike names taking the first slot.
+    if market_choice == "Auto detect":
+        ql = q.lower()
+        indian_context = any(k in ql for k in ("reliance", "tata", "infosys", "hdfc", "icici", "bharti", "adani", "wipro", "sbi", "state bank", "larsen", "mahindra"))
+        if indian_context:
+            found.sort(key=lambda x: (0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1, 0 if x["name"].lower().startswith(ql) else 1, x["name"].lower()))
     return found
 
 def analyse(symbol):
@@ -244,16 +271,17 @@ def analyse(symbol):
 
     trend_positive = (last > sma50 if sma50 else False) and (last > sma200 if sma200 else False) and macd_bull
     overbought = rsi is not None and rsi > 72
+    bearish_structure = (sma200 is not None and last < sma200) and (not macd_bull)
     if score is not None and score >= 72 and trend_positive and not overbought:
-        verdict="BUY ZONE WATCH"; color="green"
-    elif score is not None and score < 35:
-        verdict="HIGH RISK / WEAK FUNDAMENTALS"; color="red"
+        verdict="BUY SETUP — WAIT FOR ENTRY ZONE"; color="green"; action="BUY SETUP WATCH"
+    elif score is not None and score < 35 and bearish_structure:
+        verdict="SELL / REDUCE RISK — SCREENING FLAG"; color="red"; action="SELL / REDUCE WATCH"
     elif not trend_positive:
-        verdict="WAIT FOR TECHNICAL CONFIRMATION"; color="orange"
+        verdict="WAIT — TECHNICAL TREND NOT CONFIRMED"; color="orange"; action="WAIT"
     elif overbought:
-        verdict="WAIT — MOMENTUM EXTENDED"; color="orange"
+        verdict="WAIT — MOMENTUM EXTENDED"; color="orange"; action="WAIT"
     else:
-        verdict="HOLD / WATCH"; color="blue"
+        verdict="HOLD / MONITOR"; color="blue"; action="HOLD / MONITOR"
 
     # Entry zone is a technical pullback reference, not a guaranteed buy price.
     # Use SMA20/SMA50 and ATR; do not show a fabricated zone when history is inadequate.
@@ -366,8 +394,13 @@ if go and selected_symbol:
             c2.metric("Fundamental + technical score", f"{d['score']}/100" if d["score"] is not None else "N/A", f"{d['score_coverage']} data factors")
             c3.metric("Analyst target upside", fmt_num(d["upside"],True))
             c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
-            st.markdown(f'<div class="verdict"><h3 style="margin:0;color:{d["color"]}">{d["verdict"]}</h3><p style="margin:.35rem 0 0">Automated screening signal — not a personalised investment recommendation.</p></div>', unsafe_allow_html=True)
-            st.caption("Score is an explainable weighted heuristic, not a trained AI model. It uses available factors only; coverage count indicates how many factors were available. It is not a probability of return.")
+            st.markdown(f'<div class="verdict"><div style="font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;opacity:.7">Screening decision</div><h2 style="margin:.25rem 0;color:{d["color"]}">{d["verdict"]}</h2><div style="opacity:.8">Rule-based market screen only — not a personalised investment recommendation.</div></div>', unsafe_allow_html=True)
+            a1,a2,a3=st.columns(3)
+            a1.markdown(f'<div class="signal-card"><div class="signal-title">FUNDAMENTAL UPSIDE</div><div class="signal-value">{fmt_num(d["upside"],True)}</div><div class="signal-note">Analyst consensus target, when supplied</div></div>', unsafe_allow_html=True)
+            a2.markdown(f'<div class="signal-card"><div class="signal-title">TECHNICAL MOMENTUM</div><div class="signal-value">{"Bullish" if d["macd_bull"] else "Bearish"}</div><div class="signal-note">MACD line vs signal line</div></div>', unsafe_allow_html=True)
+            zone_text = f'{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}' if d["buy_low"] is not None and d["buy_high"] is not None else 'Not available'
+            a3.markdown(f'<div class="signal-card"><div class="signal-title">INDICATIVE BUY ZONE</div><div class="signal-value">{zone_text}</div><div class="signal-note">Technical pullback reference, not a guaranteed entry</div></div>', unsafe_allow_html=True)
+            st.caption("Score is an explainable weighted heuristic, not a trained AI model. It is not a probability of return. Missing provider fields are excluded and shown as unavailable.")
             if d["upside"] is not None and not d["macd_bull"]:
                 st.warning("Valuation upside and technical momentum disagree: analyst-target upside is positive, but MACD is bearish. Treat these as separate signals; positive upside is not a buy trigger.")
             elif d["upside"] is not None and d["macd_bull"]:
@@ -395,21 +428,27 @@ if go and selected_symbol:
                     st.write(f"**{label}:** {fmt_num(val,pct)}")
                 st.write(f"**MACD:** {'Bullish' if d['macd_bull'] else 'Bearish'}")
                 if d["buy_low"] is not None and d["buy_high"] is not None:
-                    st.info(f"Indicative technical pullback zone: {d['buy_low']:.2f} – {d['buy_high']:.2f}. Support reference: {d['support']:.2f} · Resistance reference: {d['resistance']:.2f}. These are historical technical levels, not intrinsic value or guaranteed entry prices.")
+                    st.markdown(f'<div class="section-card"><b>Indicative pullback / buy-watch zone</b><h3 style="margin:.35rem 0">{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}</h3><span class="small">Support: {fmt_num(d["support"])} · Resistance: {fmt_num(d["resistance"])}</span></div>', unsafe_allow_html=True)
                 else:
-                    st.warning("Buy zone unavailable: insufficient price history to calculate SMA/ATR reliably.")
+                    st.warning("Buy zone unavailable — insufficient price history or ATR data. No entry range will be invented.")
             st.markdown("### Price history")
             st.line_chart(d["hist"]["Close"], height=260)
-            st.markdown("### What the system found")
-            for r in d["reasons"]: st.write("• "+r)
+            st.markdown("### Score breakdown")
+            st.caption(f'{d["score_coverage"]} of 8 scoring factors available. Unavailable factors are excluded rather than treated as zero.')
+            for r in d["reasons"]:
+                if r and str(r).strip().lower() not in {"none", "nan"}:
+                    st.write("• " + str(r))
 
-            st.markdown("### Why could it go UP?")
-            for r in d["upside_reasons"]:
-                st.success(r)
-            st.markdown("### Why could it go DOWN?")
-            for r in d["downside_reasons"]:
-                st.warning(r)
-            st.caption("Catalysts above are generated from available financial and price metrics. They are not proof of future performance.")
+            up_col, down_col = st.columns(2)
+            with up_col:
+                st.markdown("### 🟢 Potential upside factors")
+                for r in d["upside_reasons"]:
+                    if r and str(r).strip().lower() not in {"none", "nan"}: st.success(str(r))
+            with down_col:
+                st.markdown("### 🔴 Potential downside risks")
+                for r in d["downside_reasons"]:
+                    if r and str(r).strip().lower() not in {"none", "nan"}: st.warning(str(r))
+            st.caption("Catalysts above are generated from available financial and price metrics. They are not proof of future performance. A SELL / REDUCE label is a risk-screening flag, not an instruction to place an order; review position size, taxes, costs and your investment plan.")
 
             st.markdown("### 📰 Verified news, company announcements & regulatory filings")
             st.caption("Official filings are sourced from SEC EDGAR where available. India exchange links open official NSE/BSE announcement portals. Third-party headlines are clearly separated and are not treated as official disclosures.")
