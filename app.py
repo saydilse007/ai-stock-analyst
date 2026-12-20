@@ -12,54 +12,48 @@ from urllib.parse import quote
 st.set_page_config(page_title="AI Stock Analyst", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
-:root { --ink:#eaf2ff; --muted:#9eb0ca; --panel:#14243b; --line:rgba(155,185,225,.18); --cyan:#55d6ff; --violet:#9275ff; }
-.block-container {padding-top:1.35rem; padding-bottom:3rem; max-width:1500px}
-[data-testid="stAppViewContainer"] {background:radial-gradient(ellipse at 12% 0%,rgba(47,104,173,.30),transparent 34%),radial-gradient(ellipse at 90% 8%,rgba(119,73,194,.22),transparent 30%),linear-gradient(145deg,#071321 0%,#0b1930 48%,#101d35 100%); color:#eaf2ff}
-[data-testid="stHeader"] {background:rgba(7,19,33,.72)}
-[data-testid="stSidebar"] {background:linear-gradient(180deg,#101e35,#0a1425); border-right:1px solid rgba(117,157,210,.2)}
-[data-testid="stSidebar"] * {color:#eaf2ff !important}
-[data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li {color:#d5e2f5}
-h1,h2,h3,h4 {color:#f4f8ff !important; letter-spacing:-.025em}
-.stCaption, [data-testid="stCaptionContainer"] {color:#9eb0ca !important}
-[data-testid="stMetric"] {background:linear-gradient(145deg,rgba(25,48,77,.96),rgba(16,32,54,.96)); padding:16px 18px; border:1px solid rgba(112,167,225,.25); border-radius:18px; box-shadow:0 10px 28px rgba(0,0,0,.20); min-height:112px; transition:transform .18s ease,border-color .18s ease}
-[data-testid="stMetric"]:hover {transform:translateY(-3px);border-color:rgba(85,214,255,.65)}
-[data-testid="stMetricLabel"] {color:#9fb5d2 !important; font-weight:650}
-[data-testid="stMetricValue"] {color:#f4f8ff !important; font-weight:800}
-.verdict {padding:24px 26px;border-radius:22px;background:linear-gradient(115deg,#172f50 0%,#243a67 55%,#40346e 100%);color:#f8fbff;border:1px solid rgba(132,174,255,.34);box-shadow:0 16px 38px rgba(0,0,0,.25);margin:14px 0 20px;position:relative;overflow:hidden}
-.verdict:after {content:"";position:absolute;width:190px;height:190px;border-radius:50%;right:-55px;top:-90px;background:rgba(85,214,255,.12);filter:blur(2px)}
-.verdict h2 {color:#fff !important; font-size:1.55rem}
-.signal-card {padding:19px 20px;border-radius:18px;border:1px solid rgba(130,169,220,.24);background:linear-gradient(145deg,#182c49,#112139);min-height:130px;box-shadow:0 9px 24px rgba(0,0,0,.18)}
-.signal-title {font-size:.76rem;font-weight:750;letter-spacing:.09em;color:#9eb5d3;margin-bottom:9px;text-transform:uppercase}
-.signal-value {font-size:1.45rem;font-weight:850;line-height:1.25;color:#f3f8ff;overflow-wrap:anywhere}
-.signal-note {font-size:.82rem;color:#9eb0ca;margin-top:9px}
-.section-card {padding:18px 20px;border-radius:18px;border:1px solid rgba(130,169,220,.2);background:linear-gradient(145deg,rgba(23,43,70,.95),rgba(15,31,52,.95));margin:10px 0;box-shadow:0 8px 22px rgba(0,0,0,.15)}
-.data-cell {background:linear-gradient(145deg,#1a3150,#12243c);border:1px solid rgba(122,169,224,.22);border-radius:15px;padding:14px 16px;margin:5px 0;min-height:82px;box-shadow:0 5px 15px rgba(0,0,0,.14);transition:transform .18s ease,border-color .18s ease}
-.data-cell:hover {transform:translateY(-2px);border-color:rgba(85,214,255,.55)}
-.data-label {font-size:.76rem;color:#9eb5d3;font-weight:700;margin-bottom:6px}
-.data-value {font-size:1.08rem;color:#f4f8ff;font-weight:800;overflow-wrap:anywhere}
-.small {color:#9eb0ca;font-size:.84rem}
-[data-testid="stAlert"] {border-radius:15px;border:1px solid rgba(130,169,220,.22)}
-.stButton>button, [data-testid="stFormSubmitButton"] button {border-radius:12px;border:1px solid rgba(85,214,255,.4);background:linear-gradient(110deg,#17658a,#5146a5);color:white;font-weight:750;box-shadow:0 7px 18px rgba(29,91,151,.24);transition:all .18s ease}
-.stButton>button:hover, [data-testid="stFormSubmitButton"] button:hover {border-color:#8de7ff;filter:brightness(1.12);transform:translateY(-1px)}
-[data-baseweb="select"]>div, [data-baseweb="input"]>div, [data-baseweb="textarea"]>div {background:#132640 !important;border:1px solid rgba(133,171,220,.3) !important;border-radius:11px !important;color:#f4f8ff !important}
-[data-baseweb="select"] [data-testid="stSelectbox"] * {color:#f4f8ff !important}
-[data-baseweb="popover"], [data-baseweb="menu"], [role="listbox"], [role="option"] {background:#172b46 !important;color:#f4f8ff !important}
-[role="option"] *, [data-baseweb="menu"] * {color:#f4f8ff !important}
-[data-baseweb="select"] input {color:#f4f8ff !important}
-[data-baseweb="select"] svg {fill:#dceaff !important}
-[data-testid="stSidebar"] [data-baseweb="select"] > div {background:#f4f7fb !important}
-[data-testid="stSidebar"] [data-baseweb="select"] input,
-[data-testid="stSidebar"] [data-baseweb="select"] span,
-[data-testid="stSidebar"] [data-baseweb="select"] div {color:#14243b !important}
-[data-testid="stSidebar"] [data-baseweb="popover"],
-[data-testid="stSidebar"] [role="listbox"],
-[data-testid="stSidebar"] [role="option"] {background:#ffffff !important;color:#14243b !important}
-[data-testid="stSidebar"] [role="option"] * {color:#14243b !important}
-[data-baseweb="tab-list"] {gap:8px;background:rgba(17,35,58,.75);padding:7px;border:1px solid rgba(130,169,220,.18);border-radius:14px}
-[data-baseweb="tab"] {border-radius:10px;color:#a9bdd8}
-[data-baseweb="tab"][aria-selected="true"] {background:linear-gradient(110deg,#17658a,#5146a5);color:#fff}
-[data-testid="stDataFrame"] {border:1px solid rgba(130,169,220,.2);border-radius:14px;overflow:hidden}
-hr {border-color:rgba(130,169,220,.18)}
+:root { --ink:#172b27; --muted:#61766d; --panel:#ffffff; --line:#d8e5dc; --jade:#087f68; --mint:#dff4eb; --gold:#c58a28; }
+.block-container {padding-top:1.45rem;padding-bottom:3rem;max-width:1500px}
+[data-testid="stAppViewContainer"] {background:linear-gradient(135deg,#f6f8f3 0%,#edf4ee 52%,#f8f4e9 100%);color:#172b27}
+[data-testid="stHeader"] {background:rgba(246,248,243,.92)}
+[data-testid="stSidebar"] {background:linear-gradient(180deg,#173b32 0%,#102b27 100%);border-right:1px solid #31594d}
+[data-testid="stSidebar"] * {color:#f4fbf6 !important}
+[data-testid="stMarkdownContainer"] p,[data-testid="stMarkdownContainer"] li {color:#344d43}
+h1,h2,h3,h4 {color:#173b32 !important;letter-spacing:-.025em}
+[data-testid="stSidebar"] h1,[data-testid="stSidebar"] h2,[data-testid="stSidebar"] h3 {color:#ffffff !important}
+.stCaption,[data-testid="stCaptionContainer"] {color:#71847a !important}
+[data-testid="stMetric"] {background:linear-gradient(145deg,#ffffff,#f1f7f1);padding:17px 18px;border:1px solid #d7e5d9;border-radius:18px;box-shadow:0 8px 24px rgba(30,70,48,.08);min-height:112px;transition:transform .18s ease,border-color .18s ease}
+[data-testid="stMetric"]:hover {transform:translateY(-3px);border-color:#69b99d}
+[data-testid="stMetricLabel"] {color:#60766a !important;font-weight:700}
+[data-testid="stMetricValue"] {color:#153d32 !important;font-weight:850}
+.verdict {padding:25px 27px;border-radius:22px;background:linear-gradient(115deg,#124c3d 0%,#087f68 60%,#c18a2b 145%);color:#fff;border:1px solid rgba(8,127,104,.25);box-shadow:0 14px 34px rgba(20,75,58,.17);margin:14px 0 20px;position:relative;overflow:hidden}
+.verdict h2 {color:#fff !important;font-size:1.55rem}
+.signal-card {padding:19px 20px;border-radius:18px;border:1px solid #d8e5dc;background:linear-gradient(145deg,#ffffff,#f1f7f1);min-height:130px;box-shadow:0 7px 20px rgba(30,70,48,.07)}
+.signal-title {font-size:.76rem;font-weight:800;letter-spacing:.09em;color:#60796b;margin-bottom:9px;text-transform:uppercase}
+.signal-value {font-size:1.45rem;font-weight:850;line-height:1.25;color:#124c3d;overflow-wrap:anywhere}
+.signal-note {font-size:.82rem;color:#71847a;margin-top:9px}
+.section-card,.data-cell {background:linear-gradient(145deg,#ffffff,#f1f7f1);border:1px solid #d8e5dc;border-radius:16px;box-shadow:0 6px 18px rgba(30,70,48,.06)}
+.section-card {padding:18px 20px;margin:10px 0}
+.data-cell {padding:14px 16px;margin:5px 0;min-height:82px;transition:transform .18s ease,border-color .18s ease}
+.data-cell:hover {transform:translateY(-2px);border-color:#69b99d}
+.data-label {font-size:.76rem;color:#60796b;font-weight:750;margin-bottom:6px}
+.data-value {font-size:1.08rem;color:#173b32;font-weight:850;overflow-wrap:anywhere}
+.small {color:#71847a;font-size:.84rem}
+.stButton>button,[data-testid="stFormSubmitButton"] button {border-radius:12px;border:1px solid #087f68;background:linear-gradient(110deg,#087f68,#c18a2b);color:#fff;font-weight:800;box-shadow:0 6px 16px rgba(8,127,104,.18);transition:all .18s ease}
+.stButton>button:hover,[data-testid="stFormSubmitButton"] button:hover {border-color:#c18a2b;filter:brightness(1.06);transform:translateY(-1px)}
+[data-baseweb="select"]>div,[data-baseweb="input"]>div,[data-baseweb="textarea"]>div {background:#ffffff !important;border:1px solid #cbdccf !important;border-radius:11px !important;color:#173b32 !important}
+[data-baseweb="select"] input,[data-baseweb="select"] span,[data-baseweb="input"] input {color:#173b32 !important}
+[data-baseweb="popover"],[data-baseweb="menu"],[role="listbox"],[role="option"] {background:#ffffff !important;color:#173b32 !important}
+[role="option"] *,[data-baseweb="menu"] * {color:#173b32 !important}
+[data-testid="stSidebar"] [data-baseweb="select"]>div {background:#f5faf6 !important}
+[data-testid="stSidebar"] [data-baseweb="select"] input,[data-testid="stSidebar"] [data-baseweb="select"] span {color:#173b32 !important}
+[data-testid="stSidebar"] [data-baseweb="popover"],[data-testid="stSidebar"] [role="listbox"],[data-testid="stSidebar"] [role="option"] {background:#f5faf6 !important;color:#173b32 !important}
+[data-baseweb="tab-list"] {gap:8px;background:#e7f0e8;padding:7px;border:1px solid #d4e2d6;border-radius:14px}
+[data-baseweb="tab"] {border-radius:10px;color:#536c5e}
+[data-baseweb="tab"][aria-selected="true"] {background:#087f68;color:#fff}
+[data-testid="stDataFrame"] {border:1px solid #d8e5dc;border-radius:14px;overflow:hidden}
+[data-testid="stAlert"] {border-radius:14px}
+hr {border-color:#d8e5dc}
 </style>
 """, unsafe_allow_html=True)
 
@@ -489,7 +483,7 @@ st.markdown("**Search by company name or ticker**")
 selected_instrument = st_searchbox(
     search_function=lambda term: search_instruments(term, market),
     placeholder="Type 2+ letters: Reliance, Tata, Apple, AAPL…",
-    label=None,
+    label="",
     key="company_autocomplete_v2",
     debounce=250,
     default_use_searchterm=True,
@@ -518,11 +512,15 @@ if go and selected_symbol:
             c1,c2,c3,c4 = st.columns(4)
             c1.metric("Last price", fmt_num(d["last"]), fmt_num(d["chg"],True) if d["chg"] is not None else None)
             c2.metric("Fundamental + technical score", f"{d['score']}/100" if d["score"] is not None else "N/A", f"{d['score_coverage']} data factors")
-            c3.metric("Analyst target upside", fmt_num(d["upside"],True))
+            target_display = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
+            target_help = "Provider analyst-consensus target; unavailable when the data provider does not publish one."
+            c3.metric("Analyst target upside", target_display, help=target_help)
             c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
             st.markdown(f'<div class="verdict"><div style="font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;opacity:.7">Screening decision</div><h2 style="margin:.25rem 0;color:{d["color"]}">{d["verdict"]}</h2><div style="opacity:.8">Rule-based market screen only — not a personalised investment recommendation.</div></div>', unsafe_allow_html=True)
             a1,a2,a3=st.columns(3)
-            a1.markdown(f'<div class="signal-card"><div class="signal-title">FUNDAMENTAL UPSIDE</div><div class="signal-value">{fmt_num(d["upside"],True)}</div><div class="signal-note">Analyst consensus target, when supplied</div></div>', unsafe_allow_html=True)
+            target_signal = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
+            target_note = "Analyst-consensus target from provider" if d["upside"] is not None else "No analyst target published by current data provider; no estimate invented"
+            a1.markdown(f'<div class="signal-card"><div class="signal-title">ANALYST TARGET UPSIDE</div><div class="signal-value">{target_signal}</div><div class="signal-note">{target_note}</div></div>', unsafe_allow_html=True)
             a2.markdown(f'<div class="signal-card"><div class="signal-title">TECHNICAL MOMENTUM</div><div class="signal-value">{"Bullish" if d["macd_bull"] else "Bearish"}</div><div class="signal-note">MACD line vs signal line</div></div>', unsafe_allow_html=True)
             zone_text = f'{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}' if d["buy_low"] is not None and d["buy_high"] is not None else 'Not available'
             a3.markdown(f'<div class="signal-card"><div class="signal-title">INDICATIVE BUY ZONE</div><div class="signal-value">{zone_text}</div><div class="signal-note">Technical pullback reference, not a guaranteed entry</div></div>', unsafe_allow_html=True)
