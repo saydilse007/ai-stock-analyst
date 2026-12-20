@@ -15,3 +15,8 @@ Replace `app.py`, `requirements.txt`, and `README.md` in the existing GitHub rep
 
 ## Limitations
 Market data is obtained through Yahoo Finance via yfinance (unofficial access; not exchange-certified real-time). Scores and signals are heuristic screens, not trained AI predictions or personalised investment advice. Validate outputs against official filings and exchange data before making decisions.
+
+## Search update
+- Live company/ticker autocomplete starts after 2 characters, with a short debounce to limit repeated provider requests.
+- Suggestions show the company/instrument name, symbol, and instrument type; select a suggestion before analysis.
+- Suggestions are supplied by Yahoo Finance search and may be incomplete or unavailable for some listings.

@@ -5,21 +5,32 @@ import pandas as pd
 import numpy as np
 import requests
 import os
+from streamlit_searchbox import st_searchbox
 from datetime import datetime, timezone
 from urllib.parse import quote
 
 st.set_page_config(page_title="AI Stock Analyst", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
-.block-container {padding-top:1.25rem; max-width:1320px}
-[data-testid="stMetric"] {background:rgba(120,120,120,.07); padding:16px 18px; border:1px solid rgba(120,120,120,.12); border-radius:16px}
-.verdict {padding:20px 22px;border-radius:16px;background:rgba(80,160,120,.10);border:1px solid rgba(80,160,120,.28);margin:10px 0 16px}
-.signal-card {padding:18px 20px;border-radius:16px;border:1px solid rgba(120,120,120,.18);background:rgba(120,120,120,.045);min-height:118px}
-.signal-title {font-size:.82rem;opacity:.72;margin-bottom:7px}
-.signal-value {font-size:1.35rem;font-weight:750;line-height:1.25}
-.signal-note {font-size:.86rem;opacity:.78;margin-top:8px}
-.section-card {padding:14px 16px;border-radius:14px;border:1px solid rgba(120,120,120,.14);margin:8px 0}
-.small {color:#888;font-size:.85rem}
+.block-container {padding-top:1.35rem; padding-bottom:3rem; max-width:1440px}
+[data-testid="stAppViewContainer"] {background:linear-gradient(135deg,#f4f7fb 0%,#eef3f9 55%,#f8fafc 100%)}
+[data-testid="stSidebar"] {background:#101c32; color:#eef4ff}
+[data-testid="stSidebar"] * {color:#eef4ff !important}
+[data-testid="stMetric"] {background:linear-gradient(145deg,#ffffff,#f5f8fc); padding:15px 17px; border:1px solid #dce5f0; border-radius:15px; box-shadow:0 5px 16px rgba(20,42,75,.06); min-height:112px}
+[data-testid="stMetricLabel"] {color:#53657d !important; font-weight:650}
+[data-testid="stMetricValue"] {color:#12233d !important; font-weight:750}
+.verdict {padding:22px 24px;border-radius:18px;background:linear-gradient(110deg,#132844,#203e61);color:#f8fbff;border:1px solid #294b70;box-shadow:0 8px 22px rgba(16,36,64,.12);margin:12px 0 18px}
+.verdict h2 {color:#fff !important}
+.signal-card {padding:18px 19px;border-radius:16px;border:1px solid #d9e3ef;background:#fff;min-height:126px;box-shadow:0 5px 16px rgba(20,42,75,.055)}
+.signal-title {font-size:.76rem;font-weight:750;letter-spacing:.075em;color:#62738a;margin-bottom:9px}
+.signal-value {font-size:1.42rem;font-weight:800;line-height:1.25;color:#172b49;overflow-wrap:anywhere}
+.signal-note {font-size:.82rem;color:#687a91;margin-top:9px}
+.section-card {padding:16px 18px;border-radius:15px;border:1px solid #dce5f0;background:#fff;margin:8px 0;box-shadow:0 4px 14px rgba(20,42,75,.04)}
+.data-cell {background:#fff;border:1px solid #dce5f0;border-radius:12px;padding:12px 14px;margin:4px 0;min-height:78px;box-shadow:0 3px 10px rgba(20,42,75,.035)}
+.data-label {font-size:.76rem;color:#687a91;font-weight:650;margin-bottom:5px}
+.data-value {font-size:1.05rem;color:#172b49;font-weight:750;overflow-wrap:anywhere}
+.small {color:#718096;font-size:.84rem}
+[data-testid="stAlert"] {border-radius:13px}
 </style>
 """, unsafe_allow_html=True)
 
@@ -85,6 +96,17 @@ def display_value(x, pct=False, currency=False):
         pass
     if currency: return f"{x:,.2f}"
     return fmt_num(x, pct)
+
+
+def metric_row(items, columns=4):
+    """Render compact, aligned data tiles; missing provider values are labelled cleanly."""
+    cols = st.columns(columns)
+    for i, (label, value) in enumerate(items):
+        text_value = "Not available" if value is None or (isinstance(value, str) and value.strip().lower() in {"none", "nan", ""}) else str(value)
+        cols[i % columns].markdown(
+            f'<div class="data-cell"><div class="data-label">{label}</div><div class="data-value">{text_value}</div></div>',
+            unsafe_allow_html=True,
+        )
 
 
 def catalyst_label(text):
@@ -169,11 +191,9 @@ def official_announcement_links(symbol):
         "US SEC EDGAR company search": f"https://www.sec.gov/edgar/search/#/q={quote(clean)}"
     }
 
-def search_instruments(query, market_choice):
-    """Company-name/ticker lookup using Yahoo Finance search; suggestions are provider results."""
-    q = (query or "").strip()
-    if len(q) < 2:
-        return []
+@st.cache_data(ttl=300, show_spinner=False)
+def _lookup_instruments_cached(q, market_choice):
+    """Short-lived cache prevents repeat provider lookups while the user types."""
     try:
         results = yf.Search(q, max_results=12, news_count=0).quotes or []
     except Exception:
@@ -192,15 +212,21 @@ def search_instruments(query, market_choice):
             continue
         if market_choice == "USA" and (symbol.endswith((".NS", ".BO")) or exch in {"NSI", "BSE"}):
             continue
-        found.append({"label": f"{name} · {symbol} · {qt or 'Instrument'}", "symbol": symbol, "name": str(name)})
-    # In Auto detect, rank Indian listings first for common Indian company-name searches.
-    # Keep the full provider result list available, but avoid US lookalike names taking the first slot.
+        found.append({"label": f"{name} · {symbol} · {qt or 'Instrument'}", "symbol": symbol, "name": str(name), "exchange": exch, "quote_type": qt})
     if market_choice == "Auto detect":
         ql = q.lower()
         indian_context = any(k in ql for k in ("reliance", "tata", "infosys", "hdfc", "icici", "bharti", "adani", "wipro", "sbi", "state bank", "larsen", "mahindra"))
         if indian_context:
             found.sort(key=lambda x: (0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1, 0 if x["name"].lower().startswith(ql) else 1, x["name"].lower()))
     return found
+
+def search_instruments(query, market_choice):
+    """Return autocomplete options as (visible label, selected instrument data) pairs."""
+    q = (query or "").strip()
+    if len(q) < 2:
+        return []
+    matches = _lookup_instruments_cached(q, market_choice)
+    return [(m["label"], m) for m in matches]
 
 def analyse(symbol):
     t = yf.Ticker(symbol)
@@ -369,17 +395,27 @@ def analyse(symbol):
 
     return locals()
 
-ticker_query = st.text_input("Search by company name or ticker", placeholder="Examples: Reliance Industries, TCS, Apple, AAPL")
-search_matches = search_instruments(ticker_query, market) if len(ticker_query.strip()) >= 2 else []
-if search_matches:
-    labels = [m["label"] for m in search_matches]
-    chosen_label = st.selectbox("Matching companies / instruments", labels)
-    selected_symbol = next(m["symbol"] for m in search_matches if m["label"] == chosen_label)
+st.markdown("**Search by company name or ticker**")
+selected_instrument = st_searchbox(
+    search_function=lambda term: search_instruments(term, market),
+    placeholder="Type 2+ letters: Reliance, Tata, Apple, AAPL…",
+    label=None,
+    key="company_autocomplete_v2",
+    debounce=250,
+    default_use_searchterm=True,
+    clear_on_submit=False,
+    edit_after_submit="option",
+    rerun_on_update=True,
+)
+if isinstance(selected_instrument, dict):
+    selected_symbol = selected_instrument.get("symbol", "")
+    st.caption(f"Selected: {selected_instrument.get('name', selected_symbol)} · {selected_symbol}")
+elif isinstance(selected_instrument, str) and selected_instrument.strip():
+    selected_symbol = resolve_symbol(selected_instrument, market)
 else:
-    selected_symbol = resolve_symbol(ticker_query, market) if ticker_query.strip() else ""
-    if ticker_query.strip() and len(ticker_query.strip()) >= 2:
-        st.caption("No provider suggestions returned. You can still analyse the typed ticker directly.")
-go = st.button("Analyse ticker", type="primary", use_container_width=True)
+    selected_symbol = ""
+
+go = st.button("Analyse selected company / ticker", type="primary", use_container_width=True)
 
 if go and selected_symbol:
     symbol = selected_symbol
@@ -405,49 +441,49 @@ if go and selected_symbol:
                 st.warning("Valuation upside and technical momentum disagree: analyst-target upside is positive, but MACD is bearish. Treat these as separate signals; positive upside is not a buy trigger.")
             elif d["upside"] is not None and d["macd_bull"]:
                 st.info("Analyst-target upside and MACD currently point in the same positive direction; both remain estimates/signals, not guarantees.")
-            left,right=st.columns(2)
-            with left:
-                st.markdown("### Fundamentals & valuation")
-                rows=[
-                    ("Market cap", d["market_cap"]),("Trailing P/E",d["pe"]),("Forward P/E",d["forward_pe"]),
-                    ("Price / Book",d["pb"]),("ROE",d["roe"]),("Profit margin",d["profit_margin"]),
-                    ("Revenue growth",d["revenue_growth"]),("Earnings growth",d["earnings_growth"]),
-                    ("Debt / equity (x)",d["debt_equity"]),("Current ratio",d["current_ratio"]),("Dividend yield",d["dividend_yield"])
-                ]
-                for label,val in rows:
-                    if label in ("ROE","Profit margin","Revenue growth","Earnings growth","Dividend yield"):
-                        st.write(f"**{label}:** {fmt_num(val,True)}")
-                    elif label=="Market cap":
-                        st.write(f"**{label}:** {f'{val:,.0f}' if val else 'N/A'}")
-                    else:
-                        st.write(f"**{label}:** {fmt_num(val)}")
-            with right:
-                st.markdown("### Technical & entry signals")
-                for label,val in [("SMA 20",d["sma20"]),("SMA 50",d["sma50"]),("SMA 200",d["sma200"]),("RSI 14",d["rsi"]),("52-week high",d["high52"]),("52-week low",d["low52"]),("1-year return",d["ret1y"])]:
-                    pct = label=="1-year return"
-                    st.write(f"**{label}:** {fmt_num(val,pct)}")
-                st.write(f"**MACD:** {'Bullish' if d['macd_bull'] else 'Bearish'}")
-                if d["buy_low"] is not None and d["buy_high"] is not None:
-                    st.markdown(f'<div class="section-card"><b>Indicative pullback / buy-watch zone</b><h3 style="margin:.35rem 0">{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}</h3><span class="small">Support: {fmt_num(d["support"])} · Resistance: {fmt_num(d["resistance"])}</span></div>', unsafe_allow_html=True)
-                else:
-                    st.warning("Buy zone unavailable — insufficient price history or ATR data. No entry range will be invented.")
+            st.markdown("### Fundamentals & valuation")
+            fundamental_rows = [
+                ("Market cap", f'{d["market_cap"]:,.0f}' if d["market_cap"] is not None else "Not available"),
+                ("Trailing P/E", fmt_num(d["pe"])), ("Forward P/E", fmt_num(d["forward_pe"])),
+                ("Price / Book", fmt_num(d["pb"])), ("ROE", fmt_num(d["roe"], True)),
+                ("Profit margin", fmt_num(d["profit_margin"], True)),
+                ("Revenue growth", fmt_num(d["revenue_growth"], True)),
+                ("Earnings growth", fmt_num(d["earnings_growth"], True)),
+                ("Debt / equity", fmt_num(d["debt_equity"])),
+                ("Current ratio", fmt_num(d["current_ratio"])),
+                ("Dividend yield", fmt_num(d["dividend_yield"], True)),
+            ]
+            metric_row(fundamental_rows, columns=4)
+            st.markdown("### Technical & entry signals")
+            technical_rows = [
+                ("SMA 20", fmt_num(d["sma20"])), ("SMA 50", fmt_num(d["sma50"])),
+                ("SMA 200", fmt_num(d["sma200"])), ("RSI 14", fmt_num(d["rsi"])),
+                ("52-week high", fmt_num(d["high52"])), ("52-week low", fmt_num(d["low52"])),
+                ("1-year return", fmt_num(d["ret1y"], True)),
+                ("MACD", "Bullish" if d["macd_bull"] else "Bearish"),
+            ]
+            metric_row(technical_rows, columns=4)
+            if d["buy_low"] is not None and d["buy_high"] is not None:
+                st.markdown(f'<div class="section-card"><div class="data-label">INDICATIVE PULLBACK / BUY-WATCH ZONE</div><div class="data-value" style="font-size:1.45rem">{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}</div><div class="small">Support: {fmt_num(d["support"])} · Resistance: {fmt_num(d["resistance"])}</div></div>', unsafe_allow_html=True)
+            else:
+                st.info("Buy zone is not available: the required price history or ATR data is missing. No range has been invented.")
             st.markdown("### Price history")
             st.line_chart(d["hist"]["Close"], height=260)
             st.markdown("### Score breakdown")
             st.caption(f'{d["score_coverage"]} of 8 scoring factors available. Unavailable factors are excluded rather than treated as zero.')
             for r in d["reasons"]:
-                if r and str(r).strip().lower() not in {"none", "nan"}:
+                if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}:
                     st.write("• " + str(r))
 
             up_col, down_col = st.columns(2)
             with up_col:
                 st.markdown("### 🟢 Potential upside factors")
                 for r in d["upside_reasons"]:
-                    if r and str(r).strip().lower() not in {"none", "nan"}: st.success(str(r))
+                    if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}: st.success(str(r))
             with down_col:
                 st.markdown("### 🔴 Potential downside risks")
                 for r in d["downside_reasons"]:
-                    if r and str(r).strip().lower() not in {"none", "nan"}: st.warning(str(r))
+                    if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}: st.warning(str(r))
             st.caption("Catalysts above are generated from available financial and price metrics. They are not proof of future performance. A SELL / REDUCE label is a risk-screening flag, not an instruction to place an order; review position size, taxes, costs and your investment plan.")
 
             st.markdown("### 📰 Verified news, company announcements & regulatory filings")
