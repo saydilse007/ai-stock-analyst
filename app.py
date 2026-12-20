@@ -149,6 +149,32 @@ def official_announcement_links(symbol):
         "US SEC EDGAR company search": f"https://www.sec.gov/edgar/search/#/q={quote(clean)}"
     }
 
+def search_instruments(query, market_choice):
+    """Company-name/ticker lookup using Yahoo Finance search; suggestions are provider results."""
+    q = (query or "").strip()
+    if len(q) < 2:
+        return []
+    try:
+        results = yf.Search(q, max_results=12, news_count=0).quotes or []
+    except Exception:
+        return []
+    found = []
+    for item in results:
+        symbol = item.get("symbol")
+        name = item.get("longname") or item.get("shortname") or item.get("name") or symbol
+        exch = (item.get("exchange") or "").upper()
+        qt = (item.get("quoteType") or "").upper()
+        if not symbol:
+            continue
+        if market_choice == "India (NSE)" and not symbol.endswith(".NS"):
+            continue
+        if market_choice == "India (BSE)" and not symbol.endswith(".BO"):
+            continue
+        if market_choice == "USA" and (symbol.endswith((".NS", ".BO")) or exch in {"NSI", "BSE"}):
+            continue
+        found.append({"label": f"{name} · {symbol} · {qt or 'Instrument'}", "symbol": symbol})
+    return found
+
 def analyse(symbol):
     t = yf.Ticker(symbol)
     hist = t.history(period="2y", interval="1d", auto_adjust=False)
@@ -187,51 +213,61 @@ def analyse(symbol):
     profit_margin = safe_num(info.get("profitMargins"))
     revenue_growth = safe_num(info.get("revenueGrowth"))
     earnings_growth = safe_num(info.get("earningsGrowth"))
-    debt_equity = safe_num(info.get("debtToEquity"))
+    debt_equity_raw = safe_num(info.get("debtToEquity"))
+    # Yahoo Finance commonly exposes debtToEquity as a percentage (e.g. 45.0 = 45%).
+    # Normalize to a conventional ratio (0.45x) for display and scoring.
+    debt_equity = debt_equity_raw / 100.0 if debt_equity_raw is not None else None
     current_ratio = safe_num(info.get("currentRatio"))
     dividend_yield = safe_num(info.get("dividendYield"))
     target = safe_num(info.get("targetMeanPrice"))
     upside = (target/last-1) if target and last else None
 
-    score = 50
-    reasons=[]
-    if roe is not None:
-        score += 8 if roe > .15 else (3 if roe > .08 else -5)
-        reasons.append(f"ROE {fmt_num(roe,True)}")
-    if profit_margin is not None:
-        score += 6 if profit_margin > .15 else (2 if profit_margin > .05 else -4)
-        reasons.append(f"Profit margin {fmt_num(profit_margin,True)}")
-    if revenue_growth is not None:
-        score += 6 if revenue_growth > .15 else (2 if revenue_growth > 0 else -5)
-        reasons.append(f"Revenue growth {fmt_num(revenue_growth,True)}")
-    if debt_equity is not None:
-        score += 5 if debt_equity < 50 else (-7 if debt_equity > 150 else 0)
-        reasons.append(f"Debt/equity {debt_equity:.1f}")
-    if pe is not None:
-        score += 3 if pe < 20 else (-5 if pe > 40 else 0)
-        reasons.append(f"Trailing P/E {pe:.1f}")
-    if last and sma200:
-        score += 7 if last > sma200 else -5
-    if rsi is not None:
-        score += 3 if 40 <= rsi <= 65 else (-3 if rsi > 75 else 0)
-    score = max(0,min(100,score))
+    # Explainable 0–100 score. Each available category is normalized to 0–100,
+    # then weighted; missing fields are excluded and coverage is shown separately.
+    components = []
+    def add_component(name, value, weight):
+        if value is not None and np.isfinite(value):
+            components.append((name, float(np.clip(value, 0, 100)), weight))
 
-    trend_positive = (last>sma50 if sma50 else False) and (last>sma200 if sma200 else False) and macd_bull
+    add_component("ROE", 85 if roe >= .20 else 70 if roe >= .15 else 55 if roe >= .08 else 30 if roe >= 0 else 10, 1.2) if roe is not None else None
+    add_component("Profitability", 85 if profit_margin >= .20 else 70 if profit_margin >= .10 else 55 if profit_margin >= .05 else 30 if profit_margin >= 0 else 5, 1.2) if profit_margin is not None else None
+    add_component("Revenue growth", 90 if revenue_growth >= .25 else 75 if revenue_growth >= .10 else 60 if revenue_growth > 0 else 25 if revenue_growth > -.10 else 5, 1.0) if revenue_growth is not None else None
+    add_component("Earnings growth", 90 if earnings_growth >= .25 else 75 if earnings_growth >= .10 else 60 if earnings_growth > 0 else 25 if earnings_growth > -.10 else 5, 1.0) if earnings_growth is not None else None
+    add_component("Leverage", 85 if debt_equity is not None and debt_equity < .30 else 70 if debt_equity is not None and debt_equity < .60 else 50 if debt_equity is not None and debt_equity < 1.0 else 25 if debt_equity is not None and debt_equity < 2.0 else 10, 1.0) if debt_equity is not None else None
+    add_component("Valuation P/E", 80 if pe is not None and 0 < pe <= 15 else 70 if pe is not None and pe <= 22 else 50 if pe is not None and pe <= 35 else 25 if pe is not None and pe > 35 else 40, .8) if pe is not None else None
+    add_component("Price trend", 80 if last > (sma50 or last) and last > (sma200 or last) else 60 if last > (sma50 or last) else 30, 1.0)
+    add_component("Momentum", 80 if macd_bull and rsi is not None and 45 <= rsi <= 68 else 60 if macd_bull else 30, .8)
+    total_weight = sum(w for _, _, w in components)
+    score = round(sum(v*w for _, v, w in components) / total_weight) if total_weight else None
+    score_coverage = len(components)
+    reasons = [f"{name}: {value:.0f}/100 component score" for name, value, _ in components]
+
+    trend_positive = (last > sma50 if sma50 else False) and (last > sma200 if sma200 else False) and macd_bull
     overbought = rsi is not None and rsi > 72
-    if score >= 70 and trend_positive and not overbought:
-        verdict="BUY / ACCUMULATE"; color="green"
-    elif score >= 58 and not trend_positive:
-        verdict="WAIT FOR CONFIRMATION"; color="orange"
-    elif score < 42:
-        verdict="AVOID / HIGH RISK"; color="red"
+    if score is not None and score >= 72 and trend_positive and not overbought:
+        verdict="BUY ZONE WATCH"; color="green"
+    elif score is not None and score < 35:
+        verdict="HIGH RISK / WEAK FUNDAMENTALS"; color="red"
+    elif not trend_positive:
+        verdict="WAIT FOR TECHNICAL CONFIRMATION"; color="orange"
     elif overbought:
-        verdict="WAIT — EXTENDED"; color="orange"
+        verdict="WAIT — MOMENTUM EXTENDED"; color="orange"
     else:
         verdict="HOLD / WATCH"; color="blue"
 
-    # transparent, heuristic price zones, not a DCF fair value
-    buy_low = sma50 * .97 if sma50 else None
-    buy_high = sma50 * 1.01 if sma50 else None
+    # Entry zone is a technical pullback reference, not a guaranteed buy price.
+    # Use SMA20/SMA50 and ATR; do not show a fabricated zone when history is inadequate.
+    tr = pd.concat([
+        hist["High"] - hist["Low"],
+        (hist["High"] - hist["Close"].shift()).abs(),
+        (hist["Low"] - hist["Close"].shift()).abs()
+    ], axis=1).max(axis=1)
+    atr14 = safe_num(tr.rolling(14).mean().iloc[-1]) if len(tr) >= 14 else None
+    zone_anchor = min(x for x in [sma20, sma50] if x is not None) if (sma20 is not None or sma50 is not None) else None
+    buy_low = max(0, zone_anchor - .5*atr14) if zone_anchor is not None and atr14 is not None else None
+    buy_high = zone_anchor + .25*atr14 if zone_anchor is not None and atr14 is not None else None
+    support = safe_num(close.tail(60).min()) if len(close) >= 20 else None
+    resistance = safe_num(close.tail(60).max()) if len(close) >= 20 else None
 
     # Explainable catalysts: each item is tied to a fetched metric or price signal.
     upside_reasons, downside_reasons = [], []
@@ -262,9 +298,9 @@ def analyse(symbol):
                 ("strong return on equity can indicate efficient capital use." if roe > 0.15 else "low return on equity may indicate inefficient capital use.")
             )
         if debt_equity is not None:
-            (upside_reasons if debt_equity < 50 else downside_reasons).append(
-                f"Debt/equity is {debt_equity:.1f} — " +
-                ("relatively modest leverage may reduce balance-sheet risk." if debt_equity < 50 else "higher leverage can increase interest and refinancing risk.")
+            (upside_reasons if debt_equity < 0.6 else downside_reasons).append(
+                f"Debt/equity is {debt_equity:.2f}x — " +
+                ("relatively modest leverage may reduce balance-sheet risk." if debt_equity < 0.6 else "higher leverage can increase interest and refinancing risk.")
             )
         if pe is not None:
             (upside_reasons if pe < 25 else downside_reasons).append(
@@ -305,11 +341,20 @@ def analyse(symbol):
 
     return locals()
 
-ticker = st.text_input("Enter ticker symbol", placeholder="Examples: RELIANCE, TCS, AAPL, SPY (no .NS needed)")
+ticker_query = st.text_input("Search by company name or ticker", placeholder="Examples: Reliance Industries, TCS, Apple, AAPL")
+search_matches = search_instruments(ticker_query, market) if len(ticker_query.strip()) >= 2 else []
+if search_matches:
+    labels = [m["label"] for m in search_matches]
+    chosen_label = st.selectbox("Matching companies / instruments", labels)
+    selected_symbol = next(m["symbol"] for m in search_matches if m["label"] == chosen_label)
+else:
+    selected_symbol = resolve_symbol(ticker_query, market) if ticker_query.strip() else ""
+    if ticker_query.strip() and len(ticker_query.strip()) >= 2:
+        st.caption("No provider suggestions returned. You can still analyse the typed ticker directly.")
 go = st.button("Analyse ticker", type="primary", use_container_width=True)
 
-if go and ticker.strip():
-    symbol = resolve_symbol(ticker, market)
+if go and selected_symbol:
+    symbol = selected_symbol
     with st.spinner(f"Fetching data for {symbol}..."):
         try:
             d = analyse(symbol)
@@ -318,11 +363,15 @@ if go and ticker.strip():
             st.caption(f"Last price date: {d['hist'].index[-1]} | Data retrieved: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}")
             c1,c2,c3,c4 = st.columns(4)
             c1.metric("Last price", fmt_num(d["last"]), fmt_num(d["chg"],True) if d["chg"] is not None else None)
-            c2.metric("Rule-based score", f"{d['score']}/100")
+            c2.metric("Fundamental + technical score", f"{d['score']}/100" if d["score"] is not None else "N/A", f"{d['score_coverage']} data factors")
             c3.metric("Analyst target upside", fmt_num(d["upside"],True))
             c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
             st.markdown(f'<div class="verdict"><h3 style="margin:0;color:{d["color"]}">{d["verdict"]}</h3><p style="margin:.35rem 0 0">Automated screening signal — not a personalised investment recommendation.</p></div>', unsafe_allow_html=True)
-            st.caption("Score is a transparent heuristic, not a trained AI model. Missing fields are excluded, not assumed to be zero.")
+            st.caption("Score is an explainable weighted heuristic, not a trained AI model. It uses available factors only; coverage count indicates how many factors were available. It is not a probability of return.")
+            if d["upside"] is not None and not d["macd_bull"]:
+                st.warning("Valuation upside and technical momentum disagree: analyst-target upside is positive, but MACD is bearish. Treat these as separate signals; positive upside is not a buy trigger.")
+            elif d["upside"] is not None and d["macd_bull"]:
+                st.info("Analyst-target upside and MACD currently point in the same positive direction; both remain estimates/signals, not guarantees.")
             left,right=st.columns(2)
             with left:
                 st.markdown("### Fundamentals & valuation")
@@ -330,7 +379,7 @@ if go and ticker.strip():
                     ("Market cap", d["market_cap"]),("Trailing P/E",d["pe"]),("Forward P/E",d["forward_pe"]),
                     ("Price / Book",d["pb"]),("ROE",d["roe"]),("Profit margin",d["profit_margin"]),
                     ("Revenue growth",d["revenue_growth"]),("Earnings growth",d["earnings_growth"]),
-                    ("Debt / equity",d["debt_equity"]),("Current ratio",d["current_ratio"]),("Dividend yield",d["dividend_yield"])
+                    ("Debt / equity (x)",d["debt_equity"]),("Current ratio",d["current_ratio"]),("Dividend yield",d["dividend_yield"])
                 ]
                 for label,val in rows:
                     if label in ("ROE","Profit margin","Revenue growth","Earnings growth","Dividend yield"):
@@ -345,8 +394,10 @@ if go and ticker.strip():
                     pct = label=="1-year return"
                     st.write(f"**{label}:** {fmt_num(val,pct)}")
                 st.write(f"**MACD:** {'Bullish' if d['macd_bull'] else 'Bearish'}")
-                if d["buy_low"] and d["buy_high"]:
-                    st.info(f"Indicative pullback watch zone: {d['buy_low']:.2f} – {d['buy_high']:.2f} (based on 50-day average; not intrinsic value)")
+                if d["buy_low"] is not None and d["buy_high"] is not None:
+                    st.info(f"Indicative technical pullback zone: {d['buy_low']:.2f} – {d['buy_high']:.2f}. Support reference: {d['support']:.2f} · Resistance reference: {d['resistance']:.2f}. These are historical technical levels, not intrinsic value or guaranteed entry prices.")
+                else:
+                    st.warning("Buy zone unavailable: insufficient price history to calculate SMA/ATR reliably.")
             st.markdown("### Price history")
             st.line_chart(d["hist"]["Close"], height=260)
             st.markdown("### What the system found")

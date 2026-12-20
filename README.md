@@ -1,16 +1,14 @@
-# AI Stock Analyst V5
+# AI Stock Analyst V6
 
-Streamlit research dashboard for India and US stocks/ETFs plus selected cryptocurrencies.
+Streamlit research dashboard for India/US equities, ETFs and selected crypto assets.
 
-## Features
-- Stock/ETF analysis using Yahoo Finance via `yfinance`
-- India NSE/BSE ticker suffix auto-resolution in Auto detect mode; enter plain symbols such as `RELIANCE` or `TCS` without `.NS`
-- US symbols such as `AAPL`, `MSFT`, `SPY`
-- Crypto price/technical screen for BTC, ETH, SOL, XRP, DOGE, BNB, ADA, AVAX, LINK and custom Yahoo Finance symbols such as `BTC-USD`
-- RSI, moving averages, MACD, historical returns and volatility
-- Third-party headline discovery and official filing/announcement links for supported stocks
-- Session-only portfolio worksheet with India, US and crypto holdings
-- Auto-refresh defaults to Off
+## V6 changes
+- Company-name and ticker search suggestions via Yahoo Finance search results (provider availability may vary).
+- Indian NSE/BSE suffixes remain internal when users type plain symbols.
+- MACD momentum and analyst-target upside are shown as separate signals, with a warning when they disagree.
+- Technical pullback watch zone uses SMA20/SMA50 and ATR, with support/resistance references; no zone is shown when data is insufficient.
+- Debt/equity from Yahoo Finance is normalized from its percentage-style field to a conventional ratio (x), and is clearly labelled.
+- Revised explainable weighted score with component coverage count; missing data is excluded rather than treated as zero.
 
 ## Run locally
 ```bash
@@ -19,19 +17,7 @@ streamlit run app.py
 ```
 
 ## Deploy
-Push the contents of this folder to the root of a GitHub repository, then deploy `app.py` with Streamlit Community Cloud.
+Push `app.py`, `requirements.txt`, `README.md`, `.streamlit/config.toml`, and `.gitignore` to GitHub. In Streamlit Community Cloud select the repository, `main` branch and `app.py`.
 
 ## Data and limitations
-- Market data uses Yahoo Finance through `yfinance`, an unofficial integration; quotes may be delayed, incomplete, rate-limited or unavailable. It is not a guaranteed real-time or exchange-certified feed.
-- In Auto detect mode, plain symbols are tested as entered first, then with `.NS` and `.BO`. Explicit India market selection applies the relevant suffix internally.
-- Crypto data is based on Yahoo Finance crypto pairs (usually `SYMBOL-USD`). Crypto analysis is technical/historical only; it does not assess on-chain activity, tokenomics, token unlocks, custody/exchange risk, smart-contract security or proof-of-reserves.
-- Crypto headlines, when available, are third-party headlines and keyword-screened, not fact-checked sentiment.
-- Rule-based scores and technical signals are educational heuristics, not personalised investment recommendations or guaranteed forecasts.
-- Portfolio entries are session-only; no permanent database, tax-lot accounting or FX conversion is included.
-- India exchange announcements link to official portals rather than being automatically ingested. SEC filing retrieval requires a valid identifying `SEC_USER_AGENT` secret with a contact email.
-
-For research and education only. Not financial advice.
-
-
-### Crypto INR display (V5 update)
-Crypto analysis displays both USD and indicative INR prices using the latest available Yahoo Finance USD/INR reference rate. The crypto history chart can be switched between INR and USD. INR conversions are indicative and are not exchange execution prices; quote timestamps may differ.
+Yahoo Finance through yfinance is unofficial and may be delayed, incomplete, revised, rate-limited or unavailable. Company search suggestions depend on provider search coverage. Debt/equity is not comparable across all sectors; banks and financial institutions require sector-specific analysis. The score and entry zone are heuristic screening aids, not investment recommendations, intrinsic value estimates, or guarantees. Buy zones are historical technical references only. News keyword screens are not fact-checking.
