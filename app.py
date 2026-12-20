@@ -1,5 +1,18 @@
 
 import streamlit as st
+from streamlit_searchbox import st_searchbox
+
+# Suppress literal missing-value placeholders from any Streamlit write call.
+_original_st_write = st.write
+def _write_without_missing_values(*args, **kwargs):
+    filtered = [value for value in args if not (
+        value is None or
+        (isinstance(value, str) and value.strip().lower() in {"none", "null", "nan"})
+    )]
+    if filtered:
+        return _original_st_write(*filtered, **kwargs)
+    return None
+st.write = _write_without_missing_values
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -141,7 +154,7 @@ def metric_row(items, columns=4):
     """Render only populated data tiles; suppress repeated missing-value boxes."""
     cleaned = []
     for label, value in items:
-        missing = value is None or (isinstance(value, str) and value.strip().lower() in {"none", "nan", "", "null", "n/a", "not available"})
+        missing = value is None or (isinstance(value, str) and value.strip().lower() in {"none", "nan", "", "null", "n/a", "not available", "not supplied"})
         if not missing:
             cleaned.append((label, str(value)))
     if not cleaned:
@@ -372,16 +385,25 @@ def search_instruments(query, market_choice, asset_type="stock"):
 
 
 def render_live_search(label, placeholder, key, asset_type="stock"):
-    """Reliable live suggestions using Streamlit's native rerun-on-edit text input."""
-    query = st.text_input(label, placeholder=placeholder, key=f"{key}_query")
-    matches = _lookup_instruments_cached(query, market, asset_type) if len((query or "").strip()) >= 2 else []
-    if matches:
-        labels = [m["label"] for m in matches]
-        selected_label = st.selectbox("Matching results", labels, key=f"{key}_choice", label_visibility="collapsed")
-        return next((m for m in matches if m["label"] == selected_label), None)
-    if query and len(query.strip()) >= 2:
-        st.caption("No matching instruments found yet. Try a longer company name or ticker.")
-    return None
+    """True type-ahead search: suggestions are fetched while the user types."""
+    def _suggest(searchterm: str):
+        matches = _lookup_instruments_cached(searchterm, market, asset_type)
+        return [item["label"] for item in matches]
+
+    selected_label = st_searchbox(
+        _suggest,
+        key=f"{key}_live_search",
+        label=label,
+        placeholder=placeholder,
+        clear_on_submit=False,
+        debounce=250,
+    )
+    if not selected_label:
+        return None
+    # Re-resolve the chosen label to its complete instrument record.
+    query = str(selected_label).split(" · ", 1)[0]
+    matches = _lookup_instruments_cached(query, market, asset_type)
+    return next((item for item in matches if item["label"] == selected_label), None)
 
 
 def analyse(symbol):
