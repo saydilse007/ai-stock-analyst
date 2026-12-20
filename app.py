@@ -42,6 +42,19 @@ h1,h2,h3,h4 {color:#f4f8ff !important; letter-spacing:-.025em}
 .stButton>button, [data-testid="stFormSubmitButton"] button {border-radius:12px;border:1px solid rgba(85,214,255,.4);background:linear-gradient(110deg,#17658a,#5146a5);color:white;font-weight:750;box-shadow:0 7px 18px rgba(29,91,151,.24);transition:all .18s ease}
 .stButton>button:hover, [data-testid="stFormSubmitButton"] button:hover {border-color:#8de7ff;filter:brightness(1.12);transform:translateY(-1px)}
 [data-baseweb="select"]>div, [data-baseweb="input"]>div, [data-baseweb="textarea"]>div {background:#132640 !important;border:1px solid rgba(133,171,220,.3) !important;border-radius:11px !important;color:#f4f8ff !important}
+[data-baseweb="select"] [data-testid="stSelectbox"] * {color:#f4f8ff !important}
+[data-baseweb="popover"], [data-baseweb="menu"], [role="listbox"], [role="option"] {background:#172b46 !important;color:#f4f8ff !important}
+[role="option"] *, [data-baseweb="menu"] * {color:#f4f8ff !important}
+[data-baseweb="select"] input {color:#f4f8ff !important}
+[data-baseweb="select"] svg {fill:#dceaff !important}
+[data-testid="stSidebar"] [data-baseweb="select"] > div {background:#f4f7fb !important}
+[data-testid="stSidebar"] [data-baseweb="select"] input,
+[data-testid="stSidebar"] [data-baseweb="select"] span,
+[data-testid="stSidebar"] [data-baseweb="select"] div {color:#14243b !important}
+[data-testid="stSidebar"] [data-baseweb="popover"],
+[data-testid="stSidebar"] [role="listbox"],
+[data-testid="stSidebar"] [role="option"] {background:#ffffff !important;color:#14243b !important}
+[data-testid="stSidebar"] [role="option"] * {color:#14243b !important}
 [data-baseweb="tab-list"] {gap:8px;background:rgba(17,35,58,.75);padding:7px;border:1px solid rgba(130,169,220,.18);border-radius:14px}
 [data-baseweb="tab"] {border-radius:10px;color:#a9bdd8}
 [data-baseweb="tab"][aria-selected="true"] {background:linear-gradient(110deg,#17658a,#5146a5);color:#fff}
