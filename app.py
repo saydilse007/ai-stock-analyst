@@ -546,7 +546,7 @@ def analyse(symbol):
         if profit_margin is not None and profit_margin < 0:
             downside_reasons.append("Reported profit margin is negative, indicating losses in the reported period.")
 
-    if target and last:
+    if target and last and not is_etf:
         (upside_reasons if target > last else downside_reasons).append(
             f"Provider analyst-consensus target is {target:.2f}, {abs((target/last-1)*100):.1f}% " +
             ("above" if target > last else "below") +
@@ -633,18 +633,31 @@ with stocks_tab:
                 c3.metric("Analyst target upside", target_display, help=target_help)
                 c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
                 st.markdown(f'<div class="verdict"><div style="font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;opacity:.7">Screening decision</div><h2 style="margin:.25rem 0;color:{d["color"]}">{d["verdict"]}</h2><div style="opacity:.8">Rule-based market screen only — not a personalised investment recommendation.</div></div>', unsafe_allow_html=True)
-                a1,a2,a3=st.columns(3)
+                a1,a2,a3,a4=st.columns(4)
                 target_signal = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
                 target_note = "Analyst-consensus target from provider" if d["upside"] is not None else "No analyst target published by current data provider; no estimate invented"
                 a1.markdown(f'<div class="signal-card"><div class="signal-title">ANALYST TARGET UPSIDE</div><div class="signal-value">{target_signal}</div><div class="signal-note">{target_note}</div></div>', unsafe_allow_html=True)
                 a2.markdown(f'<div class="signal-card"><div class="signal-title">TECHNICAL MOMENTUM</div><div class="signal-value">{"Bullish" if d["macd_bull"] else "Bearish"}</div><div class="signal-note">MACD line vs signal line</div></div>', unsafe_allow_html=True)
                 zone_text = f'{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}' if d["buy_low"] is not None and d["buy_high"] is not None else 'Not available'
                 a3.markdown(f'<div class="signal-card"><div class="signal-title">INDICATIVE BUY ZONE</div><div class="signal-value">{zone_text}</div><div class="signal-note">Technical pullback reference, not a guaranteed entry</div></div>', unsafe_allow_html=True)
+                if d["upside"] is None:
+                    combined_signal, combined_note = "Incomplete", "Analyst target unavailable; use technical and fundamental data separately"
+                elif d["upside"] > 0 and d["macd_bull"]:
+                    combined_signal, combined_note = "Aligned positive", "Analyst target and MACD are both positive; not a guaranteed return"
+                elif d["upside"] < 0 and not d["macd_bull"]:
+                    combined_signal, combined_note = "Aligned negative", "Analyst target and MACD are both negative; downside risk is elevated"
+                else:
+                    combined_signal, combined_note = "Mixed / Caution", "Analyst target and MACD disagree; avoid treating bullish MACD alone as a buy signal"
+                a4.markdown(f'<div class="signal-card"><div class="signal-title">COMBINED SIGNAL</div><div class="signal-value">{combined_signal}</div><div class="signal-note">{combined_note}</div></div>', unsafe_allow_html=True)
                 st.caption("Score is an explainable weighted heuristic, not a trained AI model. It is not a probability of return. Missing provider fields are excluded and shown as unavailable.")
-                if d["upside"] is not None and not d["macd_bull"]:
-                    st.warning("Valuation upside and technical momentum disagree: analyst-target upside is positive, but MACD is bearish. Treat these as separate signals; positive upside is not a buy trigger.")
-                elif d["upside"] is not None and d["macd_bull"]:
+                if d["upside"] is not None and d["upside"] < 0 and d["macd_bull"]:
+                    st.warning("Mixed signals: MACD momentum is bullish, but the analyst-consensus target is below the current price. Technical momentum may be improving while analysts still see limited value or downside. Treat this as Caution, not a standalone Buy signal.")
+                elif d["upside"] is not None and d["upside"] > 0 and not d["macd_bull"]:
+                    st.warning("Mixed signals: analyst-consensus target is above the current price, but MACD momentum is bearish. Potential upside is not a buy trigger; wait for technical confirmation.")
+                elif d["upside"] is not None and d["upside"] > 0 and d["macd_bull"]:
                     st.info("Analyst-target upside and MACD currently point in the same positive direction; both remain estimates/signals, not guarantees.")
+                elif d["upside"] is not None and d["upside"] < 0 and not d["macd_bull"]:
+                    st.warning("Both analyst-target upside and MACD momentum are negative. This is a weak combined signal; review risk before making any decision.")
                 st.markdown("### Fundamentals & valuation")
                 fundamental_rows = [
                     ("Market cap", f'{d["market_cap"]:,.0f}' if d["market_cap"] is not None else "Not available"),
@@ -751,8 +764,20 @@ with etfs_tab:
                     f1.metric("Latest price", fmt_num(fd["last"]))
                     f2.metric("1-year return", fmt_num(fd["ret1y"], True))
                     f3.metric("Annualised volatility", fmt_num(fd["vol"], True))
-                    f4.metric("Analyst target upside", fmt_num(fd["upside"], True) if fd["upside"] is not None else "Not supplied")
+                    # ETFs use technical price zones instead of analyst-consensus targets.
+                    # Buy range is derived from SMA20/SMA50 and ATR; sell range uses
+                    # the recent 60-session resistance plus an ATR buffer.
+                    if fd.get("support") is not None and fd.get("resistance") is not None:
+                        atr = fd.get("atr14")
+                        sell_low = fd["resistance"]
+                        sell_high = fd["resistance"] + (0.5 * atr if atr is not None else 0)
+                        f4.metric("Buy range", f'{fmt_num(fd["buy_low"])} – {fmt_num(fd["buy_high"])}' if fd.get("buy_low") is not None and fd.get("buy_high") is not None else "Not enough data")
+                        st.metric("Sell range", f'{fmt_num(sell_low)} – {fmt_num(sell_high)}')
+                    else:
+                        f4.metric("Buy range", f'{fmt_num(fd["buy_low"])} – {fmt_num(fd["buy_high"])}' if fd.get("buy_low") is not None and fd.get("buy_high") is not None else "Not enough data")
+                        st.metric("Sell range", "Not enough data")
                     fi = fd["info"]
+                    st.caption("Ranges are technical reference zones based on moving averages, ATR and recent resistance—not guaranteed execution prices or investment advice.")
                     st.markdown("### Fund profile")
                     metric_row([
                         ("Fund family", fi.get("fundFamily")),
