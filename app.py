@@ -599,6 +599,94 @@ with overview_tab:
         st.markdown("<div class='ai-panel'><div style='font-weight:800;color:#18332c'>AI Research Assistant</div><div class='ai-orb'></div><div style='text-align:center;font-size:1.05rem;font-weight:800;color:#173d31'>What would you like to understand?</div><div style='text-align:center;color:#809087;font-size:.8rem;margin:8px 0 14px'>Choose a research topic to get started</div><div style='text-align:center'><span class='quick-chip'>Valuation</span><span class='quick-chip'>Risk</span><span class='quick-chip'>ETF costs</span><span class='quick-chip'>Technical trend</span></div><div style='margin-top:18px;padding:12px;background:#f5f7f4;border:1px solid #e4eae5;border-radius:12px;color:#829188;font-size:.82rem'>Research assistant panel preview. Explanations are available within each asset analysis.</div></div>", unsafe_allow_html=True)
         st.markdown("<div class='section-card'><b>Data quality note</b><p style='font-size:.82rem'>Prices and fundamentals are sourced from Yahoo Finance via yfinance. Data may be delayed or incomplete.</p></div>", unsafe_allow_html=True)
 
+    st.divider()
+    st.markdown("## 🚀 Stock Rally Detection System")
+    st.caption("किसी शेयर में तेजी के शुरुआती संकेत खोजें। हर रंग उपलब्ध डेटा पर आधारित है; Yellow का अर्थ है कि भरोसेमंद डेटा नहीं मिला या संकेत स्पष्ट नहीं है।")
+    rally_instrument = render_live_search(
+        "Search stock for rally signals", "Type company name or ticker: BEL, Reliance, TCS…",
+        "overview_rally_v18", "stock")
+    rally_symbol = rally_instrument["symbol"] if rally_instrument else ""
+    if rally_instrument:
+        st.caption(f'✓ Selected: {rally_instrument["name"]} · {rally_symbol}')
+    scan_clicked = st.button("Detect rally signals  →", type="primary", use_container_width=True, key="run_rally_scan_v18")
+    if scan_clicked and rally_symbol:
+        st.session_state["rally_symbol_v18"] = rally_symbol
+    active_rally = st.session_state.get("rally_symbol_v18", "")
+    if active_rally:
+        with st.spinner(f"Checking rally signals for {active_rally}..."):
+            try:
+                rd = analyse(active_rally)
+                rh = rd["hist"].dropna(subset=["Close"]).copy()
+                def _signal_card(title, status, detail):
+                    palette = {"GREEN": ("#e4f5e8", "#14733b", "#b9e2c3"), "RED": ("#fde9e7", "#b42318", "#f3c2bd"), "YELLOW": ("#fff5d9", "#8a5a00", "#f0dda2")}
+                    bg, fg, border = palette[status]
+                    st.markdown(f"<div style='background:{bg};border:1px solid {border};border-radius:14px;padding:13px 14px;min-height:116px;margin:4px 0'><div style='font-size:.7rem;font-weight:850;letter-spacing:.05em;color:{fg}'>{status} · {title}</div><div style='font-size:.86rem;font-weight:650;color:#172b22;margin-top:8px'>{detail}</div></div>", unsafe_allow_html=True)
+                # Volume: compare latest session with the preceding 20-session average.
+                vol_status, vol_detail = "YELLOW", "Volume data unavailable."
+                if "Volume" in rh.columns and len(rh) >= 21:
+                    vavg = safe_num(rh["Volume"].iloc[-21:-1].mean()); vlast = safe_num(rh["Volume"].iloc[-1])
+                    if vavg and vlast is not None:
+                        ratio = vlast / vavg
+                        vol_status = "GREEN" if ratio >= 1.5 else "RED" if ratio < .7 else "YELLOW"
+                        vol_detail = f"Latest volume is {ratio:.2f}× the prior 20-session average."
+                # Revenue and earnings growth are current provider fields, not a full multi-year trend.
+                growth_status, growth_detail = "YELLOW", "Revenue/profit growth data unavailable."
+                if rd["revenue_growth"] is not None and rd["earnings_growth"] is not None:
+                    good = rd["revenue_growth"] > 0 and rd["earnings_growth"] > 0
+                    bad = rd["revenue_growth"] < 0 or rd["earnings_growth"] < 0
+                    growth_status = "GREEN" if good else "RED" if bad else "YELLOW"
+                    growth_detail = f"Revenue growth {rd['revenue_growth']*100:.1f}% · Earnings growth {rd['earnings_growth']*100:.1f}% (provider-reported)."
+                elif rd["revenue_growth"] is not None:
+                    growth_status = "GREEN" if rd["revenue_growth"] > 0 else "RED" if rd["revenue_growth"] < 0 else "YELLOW"
+                    growth_detail = f"Revenue growth {rd['revenue_growth']*100:.1f}%; earnings growth unavailable."
+                elif rd["earnings_growth"] is not None:
+                    growth_status = "GREEN" if rd["earnings_growth"] > 0 else "RED" if rd["earnings_growth"] < 0 else "YELLOW"
+                    growth_detail = f"Earnings growth {rd['earnings_growth']*100:.1f}%; revenue growth unavailable."
+                # Breakout with volume requires close above prior 60-session high and elevated volume.
+                breakout_status, breakout_detail = "YELLOW", "Not enough price/volume history to verify breakout."
+                if len(rh) >= 61 and "Volume" in rh.columns:
+                    prior_high = safe_num(rh["High"].iloc[-61:-1].max()) if "High" in rh.columns else safe_num(rh["Close"].iloc[-61:-1].max())
+                    vavg = safe_num(rh["Volume"].iloc[-21:-1].mean()); vlast = safe_num(rh["Volume"].iloc[-1])
+                    if prior_high is not None and vavg and vlast is not None:
+                        is_break = safe_num(rh["Close"].iloc[-1]) > prior_high and vlast >= 1.5*vavg
+                        below = safe_num(rh["Close"].iloc[-1]) < prior_high
+                        breakout_status = "GREEN" if is_break else "RED" if below else "YELLOW"
+                        breakout_detail = "Price crossed the prior 60-session high with 1.5×+ volume." if is_break else ("Price remains below the prior 60-session high." if below else "No confirmed high-volume breakout today.")
+                # Future growth is proxied only by provider earningsGrowth; not a 1–2 year forecast.
+                future_status, future_detail = "YELLOW", "1–2 year earnings-growth forecast unavailable from this data source."
+                if rd["earnings_growth"] is not None:
+                    future_status = "GREEN" if rd["earnings_growth"] > .10 else "RED" if rd["earnings_growth"] < 0 else "YELLOW"
+                    future_detail = f"Latest reported earnings growth: {rd['earnings_growth']*100:.1f}%; this is not a 1–2 year forecast."
+                # News headlines are screened for explicit result/order language only.
+                news = fetch_market_news(active_rally)
+                news_text = " ".join(str(x.get("Headline", "")).lower() for x in news)
+                beat_terms = ("beats estimates", "earnings beat", "profit jumps", "profit rises", "record profit", "strong results")
+                order_terms = ("order win", "new order", "large order", "contract win", "order book")
+                earnings_status = "GREEN" if any(k in news_text for k in beat_terms) else "YELLOW"
+                earnings_detail = "Positive result-related headline found; verify the official result." if earnings_status == "GREEN" else "No verifiable earnings-surprise data found in returned headlines."
+                order_status = "GREEN" if any(k in news_text for k in order_terms) else "YELLOW"
+                order_detail = "Order-related headline found; verify order value and filing." if order_status == "GREEN" else "Order-book trend is not reliably available from this provider."
+                cards = [
+                    ("Sudden Volume", vol_status, vol_detail),
+                    ("Sales & Profit Growth", growth_status, growth_detail),
+                    ("Earnings Surprise", earnings_status, earnings_detail),
+                    ("Order Book Growth", order_status, order_detail),
+                    ("Institutional Buying (FII/DII/MF)", "YELLOW", "Current institutional flow/holding change is not available in the connected data feed."),
+                    ("Sector Money Flow", "YELLOW", "Sector-wide fund flow and relative-strength data are not currently verified."),
+                    ("Breakout + Volume", breakout_status, breakout_detail),
+                    ("Future Earnings Growth", future_status, future_detail),
+                ]
+                st.markdown(f"### {rd['info'].get('longName') or active_rally} · {active_rally}")
+                st.caption("Signals are screening indicators, not predictions or guaranteed returns. News keyword matches are leads for manual verification, not confirmed company disclosures.")
+                for start in range(0, len(cards), 2):
+                    cols = st.columns(2)
+                    for col, item in zip(cols, cards[start:start+2]):
+                        with col: _signal_card(*item)
+                st.markdown("**Signal legend:** 🟢 Green = positive · 🔴 Red = negative · 🟡 Yellow = unclear / data unavailable")
+                st.caption("Source: Yahoo Finance via yfinance (unofficial, may be delayed or incomplete). FII/DII, sector flow, order-book and earnings-surprise coverage is limited; no missing value is treated as a negative signal.")
+            except Exception as exc:
+                st.error(f"Rally scan could not be completed: {exc}")
+
 with stocks_tab:
     st.markdown("## Stock research")
     st.caption("India-first live suggestions for company names and tickers.")
