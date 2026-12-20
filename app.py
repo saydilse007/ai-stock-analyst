@@ -1,6 +1,5 @@
 
 import streamlit as st
-from streamlit_searchbox import st_searchbox
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -14,10 +13,10 @@ st.markdown("""
 <style>
 :root {--forest:#073d32;--forest2:#0b5544;--lime:#9be45b;--lime2:#c5f28b;--ink:#18332c;--muted:#71847b;--line:#e4eae5;--canvas:#f5f7f4}
 .block-container{padding-top:1.05rem;padding-bottom:3rem;max-width:1600px}
-[data-testid="stAppViewContainer"]{background:#f5f7f4;color:#18332c}
+[data-testid="stAppViewContainer"]{background:#f5f7f4!important;color:#111!important}
 [data-testid="stHeader"]{background:rgba(245,247,244,.96)}
-[data-testid="stSidebar"]{background:linear-gradient(180deg,#073d32,#052e27);border-right:1px solid #dce7df}
-[data-testid="stSidebar"] *{color:#f5fff7!important}
+[data-testid="stSidebar"]{background:#edf5eb!important;border-right:1px solid #dce7df}
+[data-testid="stSidebar"] *{color:#ffffff!important}
 [data-testid="stMarkdownContainer"] p,[data-testid="stMarkdownContainer"] li{color:#40564c}
 h1,h2,h3,h4{color:#103f33!important;letter-spacing:-.025em}
 .stCaption,[data-testid="stCaptionContainer"]{color:#7a8b82!important}
@@ -56,6 +55,17 @@ hr{border-color:#e1e9e2}
 .ai-panel{background:linear-gradient(145deg,#fff,#f2f8ef);border:1px solid #e2e9e2;border-radius:20px;padding:20px;min-height:280px;box-shadow:0 7px 20px rgba(10,55,40,.055)}
 .ai-orb{width:68px;height:68px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#d5ff9c,#8fdf54 48%,#0b5544 100%);margin:5px auto 14px;box-shadow:0 8px 22px rgba(89,169,74,.22)}
 .quick-chip{display:inline-block;background:#eef7e9;border:1px solid #d8ebce;color:#245b3e;border-radius:22px;padding:6px 10px;margin:3px;font-size:.74rem;font-weight:700}
+/* Consistent high-contrast text in all widgets and browser themes */
+html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] { color:#111111 !important; }
+[data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li, [data-testid="stWidgetLabel"],
+[data-testid="stTextInput"] label, [data-testid="stSelectbox"] label,
+[data-baseweb="select"] *, [data-baseweb="input"] *, input, textarea,
+[data-testid="stMetricValue"], [data-testid="stMetricLabel"] { color:#111111 !important; }
+[data-testid="stSidebar"] *, [data-testid="stSidebar"] input,
+[data-testid="stSidebar"] [data-baseweb="select"] * { color:#111111 !important; }
+[data-baseweb="select"] > div, [data-baseweb="input"] > div, input, textarea { background:#ffffff !important; }
+[data-testid="stAlert"] * { color:#111111 !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -264,22 +274,56 @@ INDIAN_EQUITY_DIRECTORY = [
     ("Jio Financial Services Limited", "JIOFIN"),
 ]
 
-@st.cache_data(ttl=300, show_spinner=False)
-def _lookup_instruments_cached(q, market_choice):
-    """Return local Indian matches first, then provider search results."""
-    ql = q.casefold().strip()
-    found = []
-    if market_choice in ("Auto detect", "India (NSE)", "India (BSE)"):
-        for name, base in INDIAN_EQUITY_DIRECTORY:
-            if ql in name.casefold() or ql in base.casefold():
-                suffix = ".BO" if market_choice == "India (BSE)" else ".NS"
-                symbol = base + suffix
-                found.append({"label": f"{name} · {symbol} · NSE/BSE Equity", "symbol": symbol,
-                              "name": name, "exchange": "NSI" if suffix == ".NS" else "BSE",
-                              "quote_type": "EQUITY"})
+INDIAN_ETF_DIRECTORY = [
+    ("Nippon India ETF Nifty 50 BeES", "NIFTYBEES.NS"),
+    ("Nippon India ETF Bank BeES", "BANKBEES.NS"),
+    ("Nippon India ETF Junior BeES", "JUNIORBEES.NS"),
+    ("Nippon India ETF Gold BeES", "GOLDBEES.NS"),
+    ("Nippon India ETF Silver BeES", "SILVERBEES.NS"),
+    ("Nippon India ETF Nifty IT", "ITBEES.NS"),
+    ("Nippon India ETF Nifty Pharma", "PHARMABEES.NS"),
+    ("CPSE ETF", "CPSEETF.NS"),
+    ("Motilal Oswal Nasdaq 100 ETF", "MON100.NS"),
+    ("SBI ETF Nifty 50", "SETFNIF50.NS"),
+    ("HDFC Nifty 50 ETF", "HDFCNIF50.NS"),
+    ("ICICI Prudential Nifty 50 ETF", "ICICINIFTY.NS"),
+]
 
+CRYPTO_DIRECTORY = [
+    ("Bitcoin", "BTC-USD"), ("Ethereum", "ETH-USD"), ("Solana", "SOL-USD"),
+    ("XRP", "XRP-USD"), ("BNB", "BNB-USD"), ("Dogecoin", "DOGE-USD"),
+    ("Cardano", "ADA-USD"), ("Avalanche", "AVAX-USD"), ("Chainlink", "LINK-USD"),
+    ("Polkadot", "DOT-USD"), ("Litecoin", "LTC-USD"), ("Bitcoin Cash", "BCH-USD"),
+]
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _lookup_instruments_cached(q, market_choice, asset_type="stock"):
+    """Cached search with curated India ETF/stock and crypto results."""
+    ql = (q or "").casefold().strip()
+    if len(ql) < 2:
+        return []
+    found = []
+    if asset_type == "etf":
+        for name, symbol in INDIAN_ETF_DIRECTORY:
+            if ql in name.casefold() or ql in symbol.casefold():
+                found.append({"label": f"{name} · {symbol} · India ETF", "symbol": symbol,
+                              "name": name, "exchange": "NSI", "quote_type": "ETF"})
+    elif asset_type == "crypto":
+        for name, symbol in CRYPTO_DIRECTORY:
+            if ql in name.casefold() or ql in symbol.casefold():
+                found.append({"label": f"{name} · {symbol} · Crypto", "symbol": symbol,
+                              "name": name, "exchange": "CRYPTO", "quote_type": "CRYPTOCURRENCY"})
+    else:
+        if market_choice in ("Auto detect", "India (NSE)", "India (BSE)"):
+            for name, base in INDIAN_EQUITY_DIRECTORY:
+                if ql in name.casefold() or ql in base.casefold():
+                    suffix = ".BO" if market_choice == "India (BSE)" else ".NS"
+                    symbol = base + suffix
+                    found.append({"label": f"{name} · {symbol} · Indian Equity", "symbol": symbol,
+                                  "name": name, "exchange": "BSE" if suffix == ".BO" else "NSI",
+                                  "quote_type": "EQUITY"})
     try:
-        results = yf.Search(q, max_results=20, news_count=0).quotes or []
+        results = yf.Search(q, max_results=30, news_count=0).quotes or []
     except Exception:
         results = []
     for item in results:
@@ -289,34 +333,56 @@ def _lookup_instruments_cached(q, market_choice):
         qt = (item.get("quoteType") or "").upper()
         if not symbol:
             continue
-        if market_choice == "India (NSE)" and not symbol.endswith(".NS"):
-            continue
-        if market_choice == "India (BSE)" and not symbol.endswith(".BO"):
-            continue
-        if market_choice == "USA" and (symbol.endswith((".NS", ".BO")) or exch in {"NSI", "BSE"}):
-            continue
-        # In Auto detect, retain global results but avoid duplicate curated symbols.
+        if asset_type == "etf":
+            is_etf = qt in {"ETF", "MUTUALFUND"} or symbol.upper().endswith(".NS") and any(
+                term in str(name).casefold() for term in ("etf", "fund", "bees"))
+            if not is_etf:
+                continue
+            # India-first ETF search; keep Indian listings plus US/global ETF results.
+            if market_choice == "India (NSE)" and not symbol.endswith(".NS"):
+                continue
+            if market_choice == "India (BSE)" and not symbol.endswith(".BO"):
+                continue
+        elif asset_type == "crypto":
+            if not (qt in {"CRYPTOCURRENCY", "CRYPTO"} or symbol.upper().endswith(("-USD", "-USDT", "-BTC"))):
+                continue
+        else:
+            if market_choice == "India (NSE)" and not symbol.endswith(".NS"):
+                continue
+            if market_choice == "India (BSE)" and not symbol.endswith(".BO"):
+                continue
+            if market_choice == "USA" and (symbol.endswith((".NS", ".BO")) or exch in {"NSI", "BSE"}):
+                continue
         if any(x["symbol"].casefold() == symbol.casefold() for x in found):
             continue
-        found.append({"label": f"{name} · {symbol} · {qt or 'Instrument'}", "symbol": symbol,
-                      "name": str(name), "exchange": exch, "quote_type": qt})
-
-    if market_choice == "Auto detect":
-        # Indian matches are deliberately ranked first for ambiguous short codes
-        # (e.g. BEL), followed by exact-name matches and remaining global results.
+        found.append({"label": f"{name} · {symbol} · {qt or asset_type.upper()}", "symbol": symbol,
+                      "name": str(name), "exchange": exch, "quote_type": qt or asset_type.upper()})
+    if asset_type == "stock" and market_choice == "Auto detect":
         found.sort(key=lambda x: (
             0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1,
             0 if x["name"].casefold().startswith(ql) or x["symbol"].casefold().startswith(ql) else 1,
             x["name"].casefold()))
-    return found
+    elif asset_type == "etf":
+        found.sort(key=lambda x: (0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1, x["name"].casefold()))
+    return found[:20]
 
-def search_instruments(query, market_choice):
-    """Return autocomplete options as (visible label, selected instrument data) pairs."""
-    q = (query or "").strip()
-    if len(q) < 2:
-        return []
-    matches = _lookup_instruments_cached(q, market_choice)
-    return [(m["label"], m) for m in matches[:15]]
+
+def search_instruments(query, market_choice, asset_type="stock"):
+    return _lookup_instruments_cached(query, market_choice, asset_type)
+
+
+def render_live_search(label, placeholder, key, asset_type="stock"):
+    """Reliable live suggestions using Streamlit's native rerun-on-edit text input."""
+    query = st.text_input(label, placeholder=placeholder, key=f"{key}_query")
+    matches = _lookup_instruments_cached(query, market, asset_type) if len((query or "").strip()) >= 2 else []
+    if matches:
+        labels = [m["label"] for m in matches]
+        selected_label = st.selectbox("Matching results", labels, key=f"{key}_choice", label_visibility="collapsed")
+        return next((m for m in matches if m["label"] == selected_label), None)
+    if query and len(query.strip()) >= 2:
+        st.caption("No matching instruments found yet. Try a longer company name or ticker.")
+    return None
+
 
 def analyse(symbol):
     t = yf.Ticker(symbol)
@@ -486,9 +552,7 @@ def analyse(symbol):
     return locals()
 
 
-overview_tab, stocks_tab, etfs_tab, crypto_tab, portfolio_tab, reports_tab = st.tabs(
-    ["Overview", "Stocks", "ETFs", "Crypto", "Portfolio", "Reports"]
-)
+overview_tab, stocks_tab, etfs_tab, crypto_tab = st.tabs(["Overview", "Stocks", "ETFs", "Crypto"])
 with overview_tab:
     st.markdown("## Overview")
     st.caption("A single place to discover investments, understand risk and monitor your portfolio.")
@@ -496,7 +560,7 @@ with overview_tab:
     top1.markdown("<div class='dash-card'><div class='dash-kicker'>MARKET COVERAGE</div><div class='dash-number'>India + USA</div><div class='dash-sub'>Equities and global listings</div></div>", unsafe_allow_html=True)
     top2.markdown("<div class='dash-card'><div class='dash-kicker'>ASSET CLASSES</div><div class='dash-number'>3</div><div class='dash-sub'>Stocks · ETFs · Crypto</div></div>", unsafe_allow_html=True)
     top3.markdown("<div class='dash-card'><div class='dash-kicker'>ANALYSIS TOOLS</div><div class='dash-number'>20+</div><div class='dash-sub'>Valuation, trend and risk metrics</div></div>", unsafe_allow_html=True)
-    top4.markdown("<div class='dash-card'><div class='dash-kicker'>PORTFOLIO</div><div class='dash-number'>Your holdings</div><div class='dash-sub'>Track positions in Portfolio</div></div>", unsafe_allow_html=True)
+    top4.markdown("<div class='dash-card'><div class='dash-kicker'>RESEARCH TOOLS</div><div class='dash-number'>20+</div><div class='dash-sub'>Valuation, momentum and risk checks</div></div>", unsafe_allow_html=True)
 
     left, right = st.columns([1.55, 1])
     with left:
@@ -506,44 +570,28 @@ with overview_tab:
         r2.markdown("<div class='dash-card'><div class='dash-kicker'>02 · FUNDS</div><div class='dash-number'>ETFs</div><div class='dash-sub'>Expense ratio, fund category, assets, yield, returns and risk.</div></div>", unsafe_allow_html=True)
         r3, r4 = st.columns(2)
         r3.markdown("<div class='dash-card'><div class='dash-kicker'>03 · DIGITAL ASSETS</div><div class='dash-number'>Crypto</div><div class='dash-sub'>Price history, momentum, volatility and market context.</div></div>", unsafe_allow_html=True)
-        r4.markdown("<div class='dash-card'><div class='dash-kicker'>04 · TRACKING</div><div class='dash-number'>Portfolio</div><div class='dash-sub'>Holdings, average cost, current value and profit/loss.</div></div>", unsafe_allow_html=True)
+        r4.markdown("<div class='dash-card'><div class='dash-kicker'>04 · DECISION SUPPORT</div><div class='dash-number'>Risk</div><div class='dash-sub'>Understand volatility, support, resistance and downside factors.</div></div>", unsafe_allow_html=True)
         st.markdown("### How to use the research desk")
-        st.markdown("<div class='section-card'><b>Discover</b> — Search an instrument using live suggestions.<br><br><b>Analyse</b> — Review valuation, fundamentals, technical trend and downside risks.<br><br><b>Track</b> — Add positions to your portfolio and monitor performance.</div>", unsafe_allow_html=True)
+        st.markdown("<div class='section-card'><b>Discover</b> — Search an instrument using live suggestions.<br><br><b>Analyse</b> — Review valuation, fundamentals, technical trend and downside risks.<br><br><b>Track</b> — Review the latest data and compare the asset with alternatives.</div>", unsafe_allow_html=True)
     with right:
         st.markdown("<div class='ai-panel'><div style='font-weight:800;color:#18332c'>AI Research Assistant</div><div class='ai-orb'></div><div style='text-align:center;font-size:1.05rem;font-weight:800;color:#173d31'>What would you like to understand?</div><div style='text-align:center;color:#809087;font-size:.8rem;margin:8px 0 14px'>Choose a research topic to get started</div><div style='text-align:center'><span class='quick-chip'>Valuation</span><span class='quick-chip'>Risk</span><span class='quick-chip'>ETF costs</span><span class='quick-chip'>Technical trend</span></div><div style='margin-top:18px;padding:12px;background:#f5f7f4;border:1px solid #e4eae5;border-radius:12px;color:#829188;font-size:.82rem'>Research assistant panel preview. Explanations are available within each asset analysis.</div></div>", unsafe_allow_html=True)
         st.markdown("<div class='section-card'><b>Data quality note</b><p style='font-size:.82rem'>Prices and fundamentals are sourced from Yahoo Finance via yfinance. Data may be delayed or incomplete.</p></div>", unsafe_allow_html=True)
 
 with stocks_tab:
     st.markdown("## Stock research")
-    st.caption("Live company and ticker search · India-first ranking")
-    selected_instrument = st_searchbox(
-        search_function=lambda term: search_instruments(term, market),
-        placeholder="Type 2+ letters: Reliance, BEL, Tata, AAPL…",
-        label="",
-        key="stocks_live_search_v11",
-        debounce=250,
-        default_use_searchterm=True,
-        clear_on_submit=False,
-        edit_after_submit="option",
-        rerun_on_update=True,
-    )
-    selected_symbol = selected_instrument.get("symbol", "") if isinstance(selected_instrument, dict) else ""
-    if selected_symbol:
-        st.caption(f'✓ Selected: {selected_instrument.get("name", selected_symbol)} · {selected_symbol}')
-    go = st.button("Analyse stock  →", type="primary", use_container_width=True, key="analyse_stock_v11")
+    st.caption("India-first live suggestions for company names and tickers.")
+    selected_instrument = render_live_search(
+        "Find a company or ticker", "Type a name or ticker: Reliance, BEL, TCS, AAPL…",
+        "stocks_v13", "stock")
+    selected_symbol = selected_instrument["symbol"] if selected_instrument else ""
+    if selected_instrument:
+        st.caption(f'✓ Selected: {selected_instrument["name"]} · {selected_symbol}')
+    go = st.button("Analyse stock  →", type="primary", use_container_width=True, key="analyse_stock_v13")
     if go and selected_symbol:
-        st.session_state["last_analysed_stock_v11"] = selected_symbol
-    active_symbol = st.session_state.get("last_analysed_stock_v11", "")
+        st.session_state["last_analysed_stock_v13"] = selected_symbol
+    active_symbol = st.session_state.get("last_analysed_stock_v13", "")
     if active_symbol and not selected_symbol:
         selected_symbol = active_symbol
-
-    if go and selected_symbol:
-        st.session_state["last_analysed_symbol_v10"] = selected_symbol
-
-    active_symbol = st.session_state.get("last_analysed_symbol_v10", "")
-    if active_symbol and not go:
-        selected_symbol = active_symbol
-
     if selected_symbol:
         st.markdown("<div style='display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 16px'><span style='background:#e5f4e8;color:#0b5544;border:1px solid #cce7d0;border-radius:30px;padding:6px 12px;font-size:12px;font-weight:700'>OVERVIEW</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>FUNDAMENTALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>TECHNICALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>RISK</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>NEWS</span></div>", unsafe_allow_html=True)
 
@@ -666,37 +714,24 @@ with stocks_tab:
 
 with etfs_tab:
     st.markdown("## ETF & fund research")
-    st.caption("Search exchange-traded funds and mutual funds. Fund-specific data is shown only when supplied by the provider.")
-    def search_funds(term):
-        if len((term or "").strip()) < 2:
-            return []
-        return [(m["label"], m) for m in _lookup_instruments_cached(term, market)
-                if m.get("quote_type", "").upper() in {"ETF", "MUTUALFUND"}][:15]
-    fund = st_searchbox(
-        search_function=search_funds,
-        placeholder="Type 2+ letters: NIFTYBEES, SPY, QQQ, VOO…",
-        label="",
-        key="etf_live_search_v11",
-        debounce=250,
-        default_use_searchterm=True,
-        clear_on_submit=False,
-        edit_after_submit="option",
-        rerun_on_update=True,
-    )
-    if isinstance(fund, dict) and fund.get("symbol"):
+    st.caption("Indian ETFs are included in the curated search, alongside US/global ETFs.")
+    fund = render_live_search(
+        "Find an ETF", "Type NIFTYBEES, BANKBEES, GOLDBEES, SPY, QQQ…",
+        "etfs_v13", "etf")
+    if fund:
         fsym = fund["symbol"]
-        st.caption(f'✓ Selected: {fund.get("name", fsym)} · {fsym}')
-        if st.button("Analyse ETF  →", type="primary", key="analyse_etf_v11"):
+        st.caption(f'✓ Selected: {fund["name"]} · {fsym}')
+        if st.button("Analyse ETF  →", type="primary", key="analyse_etf_v13"):
             with st.spinner("Loading fund data…"):
                 try:
                     fd = analyse(fsym)
-                    f1,f2,f3,f4 = st.columns(4)
+                    f1, f2, f3, f4 = st.columns(4)
                     f1.metric("Latest price", fmt_num(fd["last"]))
                     f2.metric("1-year return", fmt_num(fd["ret1y"], True))
                     f3.metric("Annualised volatility", fmt_num(fd["vol"], True))
                     f4.metric("Analyst target upside", fmt_num(fd["upside"], True) if fd["upside"] is not None else "Not supplied")
-                    st.markdown("### Fund profile")
                     fi = fd["info"]
+                    st.markdown("### Fund profile")
                     metric_row([
                         ("Fund family", fi.get("fundFamily")),
                         ("Category", fi.get("category")),
@@ -705,89 +740,60 @@ with etfs_tab:
                         ("Yield", fmt_num(safe_num(fi.get("yield")), True)),
                         ("Beta (3Y)", fmt_num(safe_num(fi.get("beta3Year")))),
                         ("Holdings count", fi.get("holdingsCount")),
-                        ("Analyst target", fmt_num(fd["upside"], True) if fd["upside"] is not None else None),
                     ])
-                    st.markdown("### Price history")
-                    st.line_chart(fd["hist"]["Close"], height=280)
+                    st.markdown("### Price and volume history")
+                    st.line_chart(fd["hist"]["Close"], height=260)
+                    if "Volume" in fd["hist"].columns:
+                        st.bar_chart(fd["hist"]["Volume"], height=180)
                     st.markdown("### ETF due-diligence checklist")
                     st.markdown("- Expense ratio and tracking difference\n- Liquidity, bid–ask spread and average traded value\n- Index methodology and concentration\n- Top holdings, sector and country exposure\n- Replication method, securities lending and fund size")
-                    st.caption("Tracking error and full holdings data are not consistently available from this provider; check the fund issuer factsheet before investing.")
+                    st.caption("Tracking error and full holdings are not consistently supplied by Yahoo Finance. Confirm these from the issuer factsheet.")
                 except Exception as ex:
-                    st.error(str(ex))
+                    st.error(f"ETF data could not be loaded: {ex}")
     else:
-        st.markdown("<div class='section-card'><b>ETF research checklist</b><p>Search an ETF above to inspect available price, return, volatility and fund profile data.</p></div>", unsafe_allow_html=True)
+        st.markdown("<div class='section-card'><b>Indian ETF quick list</b><p>NIFTYBEES · BANKBEES · JUNIORBEES · GOLDBEES · SILVERBEES · ITBEES · MON100</p></div>", unsafe_allow_html=True)
 
 with crypto_tab:
-    st.header("💼 Portfolio Manager")
-    st.caption("Add each holding's ticker, market, quantity and average buy price. Latest available quotes and unrealised P/L are fetched automatically when you click Refresh portfolio.")
-    default_portfolio = pd.DataFrame([
-        {"Ticker": "RELIANCE", "Market": "India NSE", "Quantity": 0.0, "Average Buy Price": 0.0},
-        {"Ticker": "AAPL", "Market": "USA", "Quantity": 0.0, "Average Buy Price": 0.0},
-        {"Ticker": "BTC", "Market": "Crypto", "Quantity": 0.0, "Average Buy Price": 0.0},
-    ])
-    portfolio = st.data_editor(
-        default_portfolio,
-        num_rows="dynamic",
-        use_container_width=True,
-        column_config={
-            "Ticker": st.column_config.TextColumn("Ticker", required=True),
-            "Market": st.column_config.SelectboxColumn("Market", options=["India NSE", "India BSE", "USA", "Crypto"], required=True),
-            "Quantity": st.column_config.NumberColumn("Quantity", min_value=0.0, step=1.0),
-            "Average Buy Price": st.column_config.NumberColumn("Average Buy Price", min_value=0.0, step=0.01),
-        },
-        key="portfolio_editor",
-    )
-    if st.button("Refresh portfolio", type="secondary"):
-        rows, total_cost, total_value = [], 0.0, 0.0
-        for _, p in portfolio.iterrows():
-            raw = str(p.get("Ticker", "")).strip().upper()
-            qty = safe_num(p.get("Quantity")) or 0
-            avg = safe_num(p.get("Average Buy Price")) or 0
-            if not raw or qty <= 0:
-                continue
-            mkt = str(p.get("Market", "USA"))
-            if mkt == "India NSE":
-                sym = raw if raw.endswith(".NS") else raw.removesuffix(".BO") + ".NS"
-            elif mkt == "India BSE":
-                sym = raw if raw.endswith(".BO") else raw.removesuffix(".NS") + ".BO"
-            elif mkt == "Crypto":
-                sym = raw if "-" in raw else raw + "-USD"
-            else:
-                sym = raw
-            try:
-                q = yf.Ticker(sym).history(period="5d", interval="1d")
-                if q.empty:
-                    raise ValueError("Quote unavailable")
-                price = float(q["Close"].dropna().iloc[-1])
-                cost = qty * avg
-                value = qty * price
-                pnl = value - cost
-                total_cost += cost
-                total_value += value
-                rows.append({"Ticker": sym, "Quantity": qty, "Avg cost": avg, "Latest price": price,
-                             "Invested value": cost, "Market value": value, "Unrealised P/L": pnl,
-                             "P/L %": (pnl/cost*100) if cost else None})
-            except Exception as ex:
-                rows.append({"Ticker": sym, "Error": str(ex)})
-        if rows:
-            out = pd.DataFrame(rows)
-            st.dataframe(out, use_container_width=True, hide_index=True)
-            if total_cost:
-                pnl_total = total_value - total_cost
-                a,b,c = st.columns(3)
-                a.metric("Invested value", f"{total_cost:,.2f}")
-                b.metric("Current value", f"{total_value:,.2f}")
-                c.metric("Unrealised P/L", f"{pnl_total:,.2f}", f"{pnl_total/total_cost*100:.2f}%")
-                st.caption("Portfolio totals are meaningful only when all holdings are in the same currency. This MVP does not convert INR and USD.")
-        else:
-            st.info("Add at least one holding with quantity greater than zero, then refresh.")
-    st.caption("Portfolio entries are held in the current app session; this MVP does not yet provide permanent cloud storage, tax-lot accounting or currency conversion.")
+    st.markdown("## Crypto research")
+    st.caption("Search major cryptocurrencies by name or ticker. Crypto symbols are resolved to Yahoo Finance pairs.")
+    coin = render_live_search(
+        "Find a cryptocurrency", "Type Bitcoin, BTC, Ethereum, ETH, Solana, SOL…",
+        "crypto_v13", "crypto")
+    if coin:
+        csym = coin["symbol"]
+        st.caption(f'✓ Selected: {coin["name"]} · {csym}')
+        if st.button("Analyse crypto  →", type="primary", key="analyse_crypto_v13"):
+            with st.spinner(f"Loading {coin['name']} market data…"):
+                try:
+                    cd = analyse(csym)
+                    a,b,d,e = st.columns(4)
+                    a.metric("Latest price (USD)", fmt_num(cd["last"]))
+                    b.metric("1-year return", fmt_num(cd["ret1y"], True))
+                    d.metric("Annualised volatility", fmt_num(cd["vol"], True))
+                    e.metric("Technical score", f'{cd["score"]}/100' if cd["score"] is not None else "N/A")
+                    st.markdown(f"### {coin['name']} · {csym}")
+                    st.markdown(f'<div class="verdict"><div class="data-label">CRYPTO SCREEN</div><h2>{cd["verdict"]}</h2><div>Rule-based historical price and momentum screen. Not a forecast.</div></div>', unsafe_allow_html=True)
+                    st.markdown("### Price history")
+                    st.line_chart(cd["hist"]["Close"], height=280)
+                    st.markdown("### Technical indicators")
+                    metric_row([
+                        ("RSI 14", fmt_num(cd["rsi"])),
+                        ("SMA 20", fmt_num(cd["sma20"])),
+                        ("SMA 50", fmt_num(cd["sma50"])),
+                        ("SMA 200", fmt_num(cd["sma200"])),
+                        ("MACD trend", "Bullish" if cd["macd_bull"] else "Bearish"),
+                        ("52-week high", fmt_num(cd["high52"])),
+                        ("52-week low", fmt_num(cd["low52"])),
+                    ])
+                    st.markdown("### Risk factors")
+                    for risk in cd["downside_reasons"]:
+                        if risk and str(risk).strip().lower() not in {"none", "nan", "null"}:
+                            st.warning(str(risk))
+                    st.caption("Crypto analysis here is based on historical market prices; it does not include on-chain, tokenomics, custody or exchange solvency analysis.")
+                except Exception as ex:
+                    st.error(f"Crypto data could not be loaded: {ex}")
+    else:
+        st.markdown("<div class='section-card'><b>Popular crypto assets</b><p>Bitcoin · Ethereum · Solana · XRP · BNB · Dogecoin · Cardano · Avalanche</p></div>", unsafe_allow_html=True)
 
-with portfolio_tab:
-    st.caption("Important: For research and education only. Not financial advice. Data may be delayed, incomplete, revised or unavailable. Yahoo Finance/yfinance is unofficial and is not a guaranteed real-time or licensed market-data feed. Never trade solely on this score.")
-
-with reports_tab:
-    st.markdown("## Research reports")
-    st.caption("Downloadable reports can be added from analysed assets and portfolio holdings.")
-    st.markdown("<div class='section-card'><b>Research notes</b><p>Use the Stocks, ETFs and Crypto tabs to inspect individual assets. Use Portfolio to calculate holding-level performance.</p></div>", unsafe_allow_html=True)
-    st.info("Automated PDF research reports and persistent watchlists are planned as a subsequent feature; this version does not claim to generate them yet.")
+st.divider()
+st.caption("For research and education only. Not financial advice. Market data is sourced from Yahoo Finance via yfinance and may be delayed, incomplete, revised or unavailable. Never trade solely on a screening score.")

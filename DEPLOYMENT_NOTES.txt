@@ -1,0 +1,7 @@
+V6 Premium UI update
+- Updated visual theme to a clean navy/blue and white dashboard.
+- Key metrics remain in a compact top row.
+- Fundamentals and technical indicators are shown in aligned data tiles.
+- Missing values display as 'Not available' instead of raw None/NaN.
+- Buy-zone messaging remains explicit when source data is insufficient.
+- Replace app.py, requirements.txt and README.md in the existing GitHub repository.
