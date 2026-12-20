@@ -477,308 +477,300 @@ def analyse(symbol):
 
     return locals()
 
-# Clean, predictable search controls (no third-party searchbox placeholders).
-st.markdown("### Find an investment")
-search_col, market_col = st.columns([3, 1])
-with search_col:
-    search_query = st.text_input(
-        "Search company, ETF, or crypto ticker",
-        placeholder="Try Reliance, BEL, NIFTYBEES, SPY, Bitcoin, BTC-USD…",
-        key="instrument_search_v10",
-        label_visibility="collapsed",
+
+overview_tab, stocks_tab, etfs_tab, crypto_tab, portfolio_tab, reports_tab = st.tabs(
+    ["Overview", "Stocks", "ETFs", "Crypto", "Portfolio", "Reports"]
+)
+with overview_tab:
+    st.markdown("## Your investment overview")
+    st.caption("A clean research home for market monitoring. Add holdings in Portfolio and open an asset tab for deeper analysis.")
+    ov1, ov2, ov3, ov4 = st.columns(4)
+    ov1.markdown("<div class='dash-card'><div class='dash-kicker'>RESEARCH COVERAGE</div><div class='dash-number'>Stocks</div><div class='dash-sub'>India + US equities</div></div>", unsafe_allow_html=True)
+    ov2.markdown("<div class='dash-card'><div class='dash-kicker'>FUND RESEARCH</div><div class='dash-number'>ETFs</div><div class='dash-sub'>Costs, category & risk</div></div>", unsafe_allow_html=True)
+    ov3.markdown("<div class='dash-card'><div class='dash-kicker'>DIGITAL ASSETS</div><div class='dash-number'>Crypto</div><div class='dash-sub'>Price, momentum & volatility</div></div>", unsafe_allow_html=True)
+    ov4.markdown("<div class='dash-card'><div class='dash-kicker'>PORTFOLIO</div><div class='dash-number'>Holdings</div><div class='dash-sub'>Track P/L in one place</div></div>", unsafe_allow_html=True)
+    st.markdown("### Research workflow")
+    c1,c2,c3 = st.columns(3)
+    c1.markdown("<div class='section-card'><b>01 · Discover</b><p>Use live search to find a company, ETF or crypto asset.</p></div>", unsafe_allow_html=True)
+    c2.markdown("<div class='section-card'><b>02 · Understand</b><p>Review valuation, fundamentals, trend, news and key risks.</p></div>", unsafe_allow_html=True)
+    c3.markdown("<div class='section-card'><b>03 · Track</b><p>Add holdings and compare invested value with current value.</p></div>", unsafe_allow_html=True)
+    st.info("Market data is provided by Yahoo Finance through yfinance and may be delayed, incomplete or unavailable. This is a research tool, not an execution platform.")
+
+with stocks_tab:
+    st.markdown("## Stock research")
+    st.caption("Live company and ticker search · India-first ranking")
+    selected_instrument = st_searchbox(
+        search_function=lambda term: search_instruments(term, market),
+        placeholder="Type 2+ letters: Reliance, BEL, Tata, AAPL…",
+        label="",
+        key="stocks_live_search_v11",
+        debounce=250,
+        default_use_searchterm=True,
+        clear_on_submit=False,
+        edit_after_submit="option",
+        rerun_on_update=True,
     )
-with market_col:
-    st.caption("Search market is controlled from the sidebar.")
+    selected_symbol = selected_instrument.get("symbol", "") if isinstance(selected_instrument, dict) else ""
+    if selected_symbol:
+        st.caption(f'✓ Selected: {selected_instrument.get("name", selected_symbol)} · {selected_symbol}')
+    go = st.button("Analyse stock  →", type="primary", use_container_width=True, key="analyse_stock_v11")
+    if go and selected_symbol:
+        st.session_state["last_analysed_stock_v11"] = selected_symbol
+    active_symbol = st.session_state.get("last_analysed_stock_v11", "")
+    if active_symbol and not selected_symbol:
+        selected_symbol = active_symbol
 
-search_matches = _lookup_instruments_cached(search_query, market) if len((search_query or "").strip()) >= 2 else []
-if search_matches:
-    option_labels = [f'{m["name"]} · {m["symbol"]} · {m["quote_type"]}' for m in search_matches[:15]]
-    selected_label = st.selectbox("Matching instruments", option_labels, label_visibility="collapsed", key="instrument_choice_v10")
-    selected_instrument = next((m for m in search_matches if f'{m["name"]} · {m["symbol"]} · {m["quote_type"]}' == selected_label), search_matches[0])
-    selected_symbol = selected_instrument["symbol"]
-    st.caption(f'✓ Selected: {selected_instrument["name"]} · {selected_symbol}')
-elif search_query and len(search_query.strip()) >= 2:
-    selected_symbol = resolve_symbol(search_query, market)
-    st.caption(f"Ticker to analyse: {selected_symbol}")
-else:
-    selected_symbol = ""
+    if go and selected_symbol:
+        st.session_state["last_analysed_symbol_v10"] = selected_symbol
 
-go = st.button("Analyse investment  →", type="primary", use_container_width=True)
+    active_symbol = st.session_state.get("last_analysed_symbol_v10", "")
+    if active_symbol and not go:
+        selected_symbol = active_symbol
 
-if go and selected_symbol:
-    st.session_state["last_analysed_symbol_v10"] = selected_symbol
+    if selected_symbol:
+        st.markdown("<div style='display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 16px'><span style='background:#e5f4e8;color:#0b5544;border:1px solid #cce7d0;border-radius:30px;padding:6px 12px;font-size:12px;font-weight:700'>OVERVIEW</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>FUNDAMENTALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>TECHNICALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>RISK</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>NEWS</span></div>", unsafe_allow_html=True)
 
-active_symbol = st.session_state.get("last_analysed_symbol_v10", "")
-if active_symbol and not go:
-    selected_symbol = active_symbol
-
-if selected_symbol:
-    st.markdown("<div style='display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 16px'><span style='background:#e5f4e8;color:#0b5544;border:1px solid #cce7d0;border-radius:30px;padding:6px 12px;font-size:12px;font-weight:700'>OVERVIEW</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>FUNDAMENTALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>TECHNICALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>RISK</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>NEWS</span></div>", unsafe_allow_html=True)
-
-if go and selected_symbol:
-    symbol = selected_symbol
-    with st.spinner(f"Fetching data for {symbol}..."):
-        try:
-            d = analyse(symbol)
-            info = d["info"]
-            st.subheader(f"{info.get('longName') or symbol}  ·  {symbol}")
-            st.caption(f"Last price date: {d['hist'].index[-1]} | Data retrieved: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}")
-            c1,c2,c3,c4 = st.columns(4)
-            c1.metric("Last price", fmt_num(d["last"]), fmt_num(d["chg"],True) if d["chg"] is not None else None)
-            c2.metric("Fundamental + technical score", f"{d['score']}/100" if d["score"] is not None else "N/A", f"{d['score_coverage']} data factors")
-            target_display = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
-            target_help = "Provider analyst-consensus target; unavailable when the data provider does not publish one."
-            c3.metric("Analyst target upside", target_display, help=target_help)
-            c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
-            st.markdown(f'<div class="verdict"><div style="font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;opacity:.7">Screening decision</div><h2 style="margin:.25rem 0;color:{d["color"]}">{d["verdict"]}</h2><div style="opacity:.8">Rule-based market screen only — not a personalised investment recommendation.</div></div>', unsafe_allow_html=True)
-            a1,a2,a3=st.columns(3)
-            target_signal = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
-            target_note = "Analyst-consensus target from provider" if d["upside"] is not None else "No analyst target published by current data provider; no estimate invented"
-            a1.markdown(f'<div class="signal-card"><div class="signal-title">ANALYST TARGET UPSIDE</div><div class="signal-value">{target_signal}</div><div class="signal-note">{target_note}</div></div>', unsafe_allow_html=True)
-            a2.markdown(f'<div class="signal-card"><div class="signal-title">TECHNICAL MOMENTUM</div><div class="signal-value">{"Bullish" if d["macd_bull"] else "Bearish"}</div><div class="signal-note">MACD line vs signal line</div></div>', unsafe_allow_html=True)
-            zone_text = f'{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}' if d["buy_low"] is not None and d["buy_high"] is not None else 'Not available'
-            a3.markdown(f'<div class="signal-card"><div class="signal-title">INDICATIVE BUY ZONE</div><div class="signal-value">{zone_text}</div><div class="signal-note">Technical pullback reference, not a guaranteed entry</div></div>', unsafe_allow_html=True)
-            st.caption("Score is an explainable weighted heuristic, not a trained AI model. It is not a probability of return. Missing provider fields are excluded and shown as unavailable.")
-            if d["upside"] is not None and not d["macd_bull"]:
-                st.warning("Valuation upside and technical momentum disagree: analyst-target upside is positive, but MACD is bearish. Treat these as separate signals; positive upside is not a buy trigger.")
-            elif d["upside"] is not None and d["macd_bull"]:
-                st.info("Analyst-target upside and MACD currently point in the same positive direction; both remain estimates/signals, not guarantees.")
-            st.markdown("### Fundamentals & valuation")
-            fundamental_rows = [
-                ("Market cap", f'{d["market_cap"]:,.0f}' if d["market_cap"] is not None else "Not available"),
-                ("Trailing P/E", fmt_num(d["pe"])), ("Forward P/E", fmt_num(d["forward_pe"])),
-                ("Price / Book", fmt_num(d["pb"])), ("ROE", fmt_num(d["roe"], True)),
-                ("Profit margin", fmt_num(d["profit_margin"], True)),
-                ("Revenue growth", fmt_num(d["revenue_growth"], True)),
-                ("Earnings growth", fmt_num(d["earnings_growth"], True)),
-                ("Debt / equity", fmt_num(d["debt_equity"])),
-                ("Current ratio", fmt_num(d["current_ratio"])),
-                ("Dividend yield", fmt_num(d["dividend_yield"], True)),
-            ]
-            metric_row(fundamental_rows, columns=4)
-            st.markdown("### Technical & entry signals")
-            technical_rows = [
-                ("SMA 20", fmt_num(d["sma20"])), ("SMA 50", fmt_num(d["sma50"])),
-                ("SMA 200", fmt_num(d["sma200"])), ("RSI 14", fmt_num(d["rsi"])),
-                ("52-week high", fmt_num(d["high52"])), ("52-week low", fmt_num(d["low52"])),
-                ("1-year return", fmt_num(d["ret1y"], True)),
-                ("MACD", "Bullish" if d["macd_bull"] else "Bearish"),
-            ]
-            metric_row(technical_rows, columns=4)
-            if d["buy_low"] is not None and d["buy_high"] is not None:
-                st.markdown(f'<div class="section-card"><div class="data-label">INDICATIVE PULLBACK / BUY-WATCH ZONE</div><div class="data-value" style="font-size:1.45rem">{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}</div><div class="small">Support: {fmt_num(d["support"])} · Resistance: {fmt_num(d["resistance"])}</div></div>', unsafe_allow_html=True)
-            else:
-                st.info("Buy zone is not available: the required price history or ATR data is missing. No range has been invented.")
-            st.markdown("### Price history")
-            st.line_chart(d["hist"]["Close"], height=260)
-            valid_reasons = [r for r in d["reasons"] if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}]
-            if valid_reasons:
-                st.markdown("### Score breakdown")
-                st.caption(f'{d["score_coverage"]} of 8 scoring factors available. Unavailable factors are excluded rather than treated as zero.')
-                for r in valid_reasons:
-                    st.write("• " + str(r))
-
-            up_col, down_col = st.columns(2)
-            with up_col:
-                st.markdown("### 🟢 Potential upside factors")
-                for r in d["upside_reasons"]:
-                    if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}: st.success(str(r))
-            with down_col:
-                st.markdown("### 🔴 Potential downside risks")
-                for r in d["downside_reasons"]:
-                    if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}: st.warning(str(r))
-            st.caption("Catalysts above are generated from available financial and price metrics. They are not proof of future performance. A SELL / REDUCE label is a risk-screening flag, not an instruction to place an order; review position size, taxes, costs and your investment plan.")
-
-            st.markdown("### 📰 Verified news, company announcements & regulatory filings")
-            st.caption("Official filings are sourced from SEC EDGAR where available. India exchange links open official NSE/BSE announcement portals. Third-party headlines are clearly separated and are not treated as official disclosures.")
-            news_items = fetch_market_news(symbol)
-            if news_items:
-                st.markdown("**Recent market news (third-party publishers)**")
-                for item in news_items:
-                    st.write(f"**{item['Headline']}**")
-                    st.caption(f"{item['Date']} · {item['Publisher']} · Keyword screen: {item['Screen']}")
-                    if item.get("Link"):
-                        st.markdown(f"[Open original article]({item['Link']})")
-                    st.divider()
-            else:
-                st.info("No third-party headlines were returned by the provider for this ticker.")
-
-            if not symbol.endswith((".NS", ".BO")):
-                filings, filing_error = fetch_sec_filings(symbol)
-                st.markdown("**Official US regulatory filings — SEC EDGAR**")
-                if not configured_sec_user_agent():
-                    st.caption("Admin setup needed: set SEC_USER_AGENT to an app identifier plus a real contact email in Streamlit Secrets.")
-                if filings:
-                    st.dataframe(pd.DataFrame(filings), use_container_width=True, hide_index=True, column_config={"Document": st.column_config.LinkColumn("Official SEC document")})
-                else:
-                    st.info(filing_error or "No supported recent SEC filing was found for this ticker.")
-            else:
-                st.markdown("**Official India company announcements / exchange disclosures**")
-                st.write("Use the official exchange portals to search the company name or symbol. The MVP links to the official portals rather than scraping exchange data that may be blocked or incomplete.")
-
-            official_links = official_announcement_links(symbol)
-            l1, l2, l3 = st.columns(3)
-            l1.markdown(f"[NSE announcements]({official_links['NSE corporate announcements']})")
-            l2.markdown(f"[BSE announcements]({official_links['BSE corporate announcements']})")
-            l3.markdown(f"[SEC EDGAR search]({official_links['US SEC EDGAR company search']})")
-            st.warning("Important: headline labels are a simple keyword screen, not verified sentiment or proof of impact. Always open the original source and check publication date, issuer identity, context and whether the disclosure is material. Third-party news may be inaccurate or duplicated.")
-
-            st.markdown("### Scenario analysis")
-            st.write("A defensible bear/base/bull target requires a forecast model and verified estimates. This first version shows analyst-consensus upside only when the provider supplies a target; it does not fabricate a target.")
-            st.caption("ETF note: many equity-fund fundamentals (ROE, debt/equity, P/E) are not meaningful at fund level. ETF-specific holdings, expense ratio and tracking error are not yet included in this MVP.")
-        except Exception as e:
-            st.error(str(e))
-            st.info("Try a valid symbol. India examples: RELIANCE, TCS, NIFTYBEES (no .NS needed). US examples: AAPL, MSFT, SPY, QQQ.")
-elif go:
-    st.warning("Please enter a ticker symbol.")
-
-st.divider()
-st.header("₿ Crypto Analyst")
-st.caption("Crypto prices and history are fetched through Yahoo Finance symbols (e.g. BTC-USD). Crypto fundamentals such as token unlocks, on-chain activity, exchange flows and tokenomics are not covered in this MVP.")
-crypto_presets = {
-    "Bitcoin (BTC)": "BTC-USD", "Ethereum (ETH)": "ETH-USD", "Solana (SOL)": "SOL-USD",
-    "XRP": "XRP-USD", "Dogecoin (DOGE)": "DOGE-USD", "BNB": "BNB-USD",
-    "Cardano (ADA)": "ADA-USD", "Avalanche (AVAX)": "AVAX-USD", "Chainlink (LINK)": "LINK-USD",
-    "Other / enter symbol": ""
-}
-crypto_choice = st.selectbox("Choose cryptocurrency", list(crypto_presets.keys()))
-crypto_custom = st.text_input("Or enter crypto ticker", placeholder="Examples: BTC-USD, ETH-USD, SOL-USD") if crypto_choice == "Other / enter symbol" else ""
-crypto_symbol = crypto_custom.strip().upper() if crypto_choice == "Other / enter symbol" else crypto_presets[crypto_choice]
-if st.button("Analyse cryptocurrency", type="primary", use_container_width=True):
-    if not crypto_symbol:
-        st.warning("Please choose or enter a crypto ticker.")
-    else:
-        with st.spinner(f"Fetching crypto market data for {crypto_symbol}..."):
+    if go and selected_symbol:
+        symbol = selected_symbol
+        with st.spinner(f"Fetching data for {symbol}..."):
             try:
-                ct = yf.Ticker(crypto_symbol)
-                chist = ct.history(period="2y", interval="1d")
-                if chist is None or chist.empty:
-                    raise ValueError("Crypto price history unavailable. Check the Yahoo Finance ticker, e.g. BTC-USD.")
-                cc = chist["Close"].dropna()
-                cp = float(cc.iloc[-1]); cprev = float(cc.iloc[-2]) if len(cc) > 1 else None
-                cchg = cp / cprev - 1 if cprev else None
-                cdelta = cc.diff(); cgain = cdelta.clip(lower=0).rolling(14).mean(); closs = (-cdelta.clip(upper=0)).rolling(14).mean()
-                crsi_series = 100 - (100 / (1 + cgain / closs.replace(0, np.nan)))
-                crsi = safe_num(crsi_series.iloc[-1])
-                cema12 = cc.ewm(span=12, adjust=False).mean(); cema26 = cc.ewm(span=26, adjust=False).mean()
-                cmacd = cema12 - cema26; csignal = cmacd.ewm(span=9, adjust=False).mean()
-                cvol = safe_num(cc.pct_change().tail(30).std() * np.sqrt(365))
-                cret1y = safe_num(cp / cc.iloc[-min(len(cc), 365)] - 1) if len(cc) > 1 else None
-                csma50 = safe_num(cc.tail(50).mean()) if len(cc) >= 50 else None
-                csma200 = safe_num(cc.tail(200).mean()) if len(cc) >= 200 else None
-                cmacd_bull = bool(cmacd.iloc[-1] > csignal.iloc[-1])
-                if crsi is not None and crsi > 75: csignal_text = "Momentum stretched — wait for confirmation"
-                elif cp > (csma50 or cp) and cp > (csma200 or cp) and cmacd_bull: csignal_text = "Positive trend / watch for risk-managed entries"
-                elif cp < (csma50 or cp) and cp < (csma200 or cp): csignal_text = "Weak trend — elevated downside risk"
-                else: csignal_text = "Mixed signals — wait for confirmation"
-                # Convert USD-denominated crypto quotes to INR using the latest
-                # available USD/INR FX quote from Yahoo Finance.
-                fx_hist = yf.Ticker("USDINR=X").history(period="5d", interval="1d")
-                if fx_hist is None or fx_hist.empty or fx_hist["Close"].dropna().empty:
-                    raise ValueError("USD/INR exchange rate is unavailable, so INR conversion cannot be shown right now.")
-                usd_inr = float(fx_hist["Close"].dropna().iloc[-1])
-                cp_inr = cp * usd_inr
-                csma50_inr = csma50 * usd_inr if csma50 is not None else None
-                csma200_inr = csma200 * usd_inr if csma200 is not None else None
-                st.subheader(f"{crypto_symbol} · Cryptocurrency")
-                st.caption(f"Latest available daily candle: {chist.index[-1]} · USD/INR reference rate: ₹{usd_inr:,.4f} · Retrieved: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}")
-                k1,k2,k3,k4,k5 = st.columns(5)
-                k1.metric("Latest price (USD)", f"${cp:,.6f}", f"{cchg*100:.2f}%" if cchg is not None else None)
-                k2.metric("Latest price (INR)", f"₹{cp_inr:,.2f}", f"{cchg*100:.2f}%" if cchg is not None else None)
-                k3.metric("RSI (14)", f"{crsi:.1f}" if crsi is not None else "N/A")
-                k4.metric("1-year return", fmt_num(cret1y, True))
-                k5.metric("Annualised volatility", fmt_num(cvol, True))
-                st.info(csignal_text)
-                q1,q2,q3,q4 = st.columns(4)
-                q1.metric("50-day average (USD)", fmt_num(csma50)); q2.metric("50-day average (INR)", f"₹{csma50_inr:,.2f}" if csma50_inr is not None else "N/A")
-                q3.metric("200-day average (INR)", f"₹{csma200_inr:,.2f}" if csma200_inr is not None else "N/A"); q4.metric("MACD", "Bullish" if cmacd_bull else "Bearish")
-                st.markdown("### Crypto price history")
-                chart_currency = st.radio("Chart currency", ["INR (₹)", "USD ($)"], horizontal=True, key="crypto_chart_currency")
-                chart_series = chist["Close"] * usd_inr if chart_currency == "INR (₹)" else chist["Close"]
-                st.line_chart(chart_series.rename(f"Price ({chart_currency})"), height=280)
-                st.caption("INR values are indicative conversions using the latest available USD/INR reference rate, not an INR exchange execution price. FX rate and crypto quote timestamps may differ.")
-                st.markdown("### Risk notes")
-                st.write("• Crypto assets can experience extreme volatility, liquidity gaps, exchange/custody risk and regulatory changes.")
-                st.write("• RSI, moving averages and MACD are historical indicators; they do not predict returns or guarantee entry/exit timing.")
-                st.write("• This screen does not assess tokenomics, smart-contract security, on-chain flows, proof-of-reserves or token unlock schedules.")
-                try:
-                    cnews = fetch_market_news(crypto_symbol)
-                    st.markdown("### Recent crypto headlines")
-                    if cnews:
-                        for item in cnews[:8]:
-                            st.write(f"**{item['Headline']}**")
-                            st.caption(f"{item['Date']} · {item['Publisher']} · Keyword screen: {item['Screen']}")
-                            if item.get("Link"): st.markdown(f"[Open original article]({item['Link']})")
-                    else: st.info("No crypto headlines were returned by the provider.")
-                except Exception: st.info("Crypto headlines are temporarily unavailable.")
+                d = analyse(symbol)
+                info = d["info"]
+                st.subheader(f"{info.get('longName') or symbol}  ·  {symbol}")
+                st.caption(f"Last price date: {d['hist'].index[-1]} | Data retrieved: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}")
+                c1,c2,c3,c4 = st.columns(4)
+                c1.metric("Last price", fmt_num(d["last"]), fmt_num(d["chg"],True) if d["chg"] is not None else None)
+                c2.metric("Fundamental + technical score", f"{d['score']}/100" if d["score"] is not None else "N/A", f"{d['score_coverage']} data factors")
+                target_display = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
+                target_help = "Provider analyst-consensus target; unavailable when the data provider does not publish one."
+                c3.metric("Analyst target upside", target_display, help=target_help)
+                c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
+                st.markdown(f'<div class="verdict"><div style="font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;opacity:.7">Screening decision</div><h2 style="margin:.25rem 0;color:{d["color"]}">{d["verdict"]}</h2><div style="opacity:.8">Rule-based market screen only — not a personalised investment recommendation.</div></div>', unsafe_allow_html=True)
+                a1,a2,a3=st.columns(3)
+                target_signal = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
+                target_note = "Analyst-consensus target from provider" if d["upside"] is not None else "No analyst target published by current data provider; no estimate invented"
+                a1.markdown(f'<div class="signal-card"><div class="signal-title">ANALYST TARGET UPSIDE</div><div class="signal-value">{target_signal}</div><div class="signal-note">{target_note}</div></div>', unsafe_allow_html=True)
+                a2.markdown(f'<div class="signal-card"><div class="signal-title">TECHNICAL MOMENTUM</div><div class="signal-value">{"Bullish" if d["macd_bull"] else "Bearish"}</div><div class="signal-note">MACD line vs signal line</div></div>', unsafe_allow_html=True)
+                zone_text = f'{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}' if d["buy_low"] is not None and d["buy_high"] is not None else 'Not available'
+                a3.markdown(f'<div class="signal-card"><div class="signal-title">INDICATIVE BUY ZONE</div><div class="signal-value">{zone_text}</div><div class="signal-note">Technical pullback reference, not a guaranteed entry</div></div>', unsafe_allow_html=True)
+                st.caption("Score is an explainable weighted heuristic, not a trained AI model. It is not a probability of return. Missing provider fields are excluded and shown as unavailable.")
+                if d["upside"] is not None and not d["macd_bull"]:
+                    st.warning("Valuation upside and technical momentum disagree: analyst-target upside is positive, but MACD is bearish. Treat these as separate signals; positive upside is not a buy trigger.")
+                elif d["upside"] is not None and d["macd_bull"]:
+                    st.info("Analyst-target upside and MACD currently point in the same positive direction; both remain estimates/signals, not guarantees.")
+                st.markdown("### Fundamentals & valuation")
+                fundamental_rows = [
+                    ("Market cap", f'{d["market_cap"]:,.0f}' if d["market_cap"] is not None else "Not available"),
+                    ("Trailing P/E", fmt_num(d["pe"])), ("Forward P/E", fmt_num(d["forward_pe"])),
+                    ("Price / Book", fmt_num(d["pb"])), ("ROE", fmt_num(d["roe"], True)),
+                    ("Profit margin", fmt_num(d["profit_margin"], True)),
+                    ("Revenue growth", fmt_num(d["revenue_growth"], True)),
+                    ("Earnings growth", fmt_num(d["earnings_growth"], True)),
+                    ("Debt / equity", fmt_num(d["debt_equity"])),
+                    ("Current ratio", fmt_num(d["current_ratio"])),
+                    ("Dividend yield", fmt_num(d["dividend_yield"], True)),
+                ]
+                metric_row(fundamental_rows, columns=4)
+                st.markdown("### Technical & entry signals")
+                technical_rows = [
+                    ("SMA 20", fmt_num(d["sma20"])), ("SMA 50", fmt_num(d["sma50"])),
+                    ("SMA 200", fmt_num(d["sma200"])), ("RSI 14", fmt_num(d["rsi"])),
+                    ("52-week high", fmt_num(d["high52"])), ("52-week low", fmt_num(d["low52"])),
+                    ("1-year return", fmt_num(d["ret1y"], True)),
+                    ("MACD", "Bullish" if d["macd_bull"] else "Bearish"),
+                ]
+                metric_row(technical_rows, columns=4)
+                if d["buy_low"] is not None and d["buy_high"] is not None:
+                    st.markdown(f'<div class="section-card"><div class="data-label">INDICATIVE PULLBACK / BUY-WATCH ZONE</div><div class="data-value" style="font-size:1.45rem">{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}</div><div class="small">Support: {fmt_num(d["support"])} · Resistance: {fmt_num(d["resistance"])}</div></div>', unsafe_allow_html=True)
+                else:
+                    st.info("Buy zone is not available: the required price history or ATR data is missing. No range has been invented.")
+                st.markdown("### Price history")
+                st.line_chart(d["hist"]["Close"], height=260)
+                valid_reasons = [r for r in d["reasons"] if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}]
+                if valid_reasons:
+                    st.markdown("### Score breakdown")
+                    st.caption(f'{d["score_coverage"]} of 8 scoring factors available. Unavailable factors are excluded rather than treated as zero.')
+                    for r in valid_reasons:
+                        st.write("• " + str(r))
+
+                up_col, down_col = st.columns(2)
+                with up_col:
+                    st.markdown("### 🟢 Potential upside factors")
+                    for r in d["upside_reasons"]:
+                        if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}: st.success(str(r))
+                with down_col:
+                    st.markdown("### 🔴 Potential downside risks")
+                    for r in d["downside_reasons"]:
+                        if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}: st.warning(str(r))
+                st.caption("Catalysts above are generated from available financial and price metrics. They are not proof of future performance. A SELL / REDUCE label is a risk-screening flag, not an instruction to place an order; review position size, taxes, costs and your investment plan.")
+
+                st.markdown("### 📰 Verified news, company announcements & regulatory filings")
+                st.caption("Official filings are sourced from SEC EDGAR where available. India exchange links open official NSE/BSE announcement portals. Third-party headlines are clearly separated and are not treated as official disclosures.")
+                news_items = fetch_market_news(symbol)
+                if news_items:
+                    st.markdown("**Recent market news (third-party publishers)**")
+                    for item in news_items:
+                        st.write(f"**{item['Headline']}**")
+                        st.caption(f"{item['Date']} · {item['Publisher']} · Keyword screen: {item['Screen']}")
+                        if item.get("Link"):
+                            st.markdown(f"[Open original article]({item['Link']})")
+                        st.divider()
+                else:
+                    st.info("No third-party headlines were returned by the provider for this ticker.")
+
+                if not symbol.endswith((".NS", ".BO")):
+                    filings, filing_error = fetch_sec_filings(symbol)
+                    st.markdown("**Official US regulatory filings — SEC EDGAR**")
+                    if not configured_sec_user_agent():
+                        st.caption("Admin setup needed: set SEC_USER_AGENT to an app identifier plus a real contact email in Streamlit Secrets.")
+                    if filings:
+                        st.dataframe(pd.DataFrame(filings), use_container_width=True, hide_index=True, column_config={"Document": st.column_config.LinkColumn("Official SEC document")})
+                    else:
+                        st.info(filing_error or "No supported recent SEC filing was found for this ticker.")
+                else:
+                    st.markdown("**Official India company announcements / exchange disclosures**")
+                    st.write("Use the official exchange portals to search the company name or symbol. The MVP links to the official portals rather than scraping exchange data that may be blocked or incomplete.")
+
+                official_links = official_announcement_links(symbol)
+                l1, l2, l3 = st.columns(3)
+                l1.markdown(f"[NSE announcements]({official_links['NSE corporate announcements']})")
+                l2.markdown(f"[BSE announcements]({official_links['BSE corporate announcements']})")
+                l3.markdown(f"[SEC EDGAR search]({official_links['US SEC EDGAR company search']})")
+                st.warning("Important: headline labels are a simple keyword screen, not verified sentiment or proof of impact. Always open the original source and check publication date, issuer identity, context and whether the disclosure is material. Third-party news may be inaccurate or duplicated.")
+
+                st.markdown("### Scenario analysis")
+                st.write("A defensible bear/base/bull target requires a forecast model and verified estimates. This first version shows analyst-consensus upside only when the provider supplies a target; it does not fabricate a target.")
+                st.caption("ETF note: many equity-fund fundamentals (ROE, debt/equity, P/E) are not meaningful at fund level. ETF-specific holdings, expense ratio and tracking error are not yet included in this MVP.")
             except Exception as e:
                 st.error(str(e))
+                st.info("Try a valid symbol. India examples: RELIANCE, TCS, NIFTYBEES (no .NS needed). US examples: AAPL, MSFT, SPY, QQQ.")
+    elif go:
+        st.warning("Please enter a ticker symbol.")
 
-st.divider()
-st.header("💼 Portfolio Manager")
-st.caption("Add each holding's ticker, market, quantity and average buy price. Latest available quotes and unrealised P/L are fetched automatically when you click Refresh portfolio.")
-default_portfolio = pd.DataFrame([
-    {"Ticker": "RELIANCE", "Market": "India NSE", "Quantity": 0.0, "Average Buy Price": 0.0},
-    {"Ticker": "AAPL", "Market": "USA", "Quantity": 0.0, "Average Buy Price": 0.0},
-    {"Ticker": "BTC", "Market": "Crypto", "Quantity": 0.0, "Average Buy Price": 0.0},
-])
-portfolio = st.data_editor(
-    default_portfolio,
-    num_rows="dynamic",
-    use_container_width=True,
-    column_config={
-        "Ticker": st.column_config.TextColumn("Ticker", required=True),
-        "Market": st.column_config.SelectboxColumn("Market", options=["India NSE", "India BSE", "USA", "Crypto"], required=True),
-        "Quantity": st.column_config.NumberColumn("Quantity", min_value=0.0, step=1.0),
-        "Average Buy Price": st.column_config.NumberColumn("Average Buy Price", min_value=0.0, step=0.01),
-    },
-    key="portfolio_editor",
-)
-if st.button("Refresh portfolio", type="secondary"):
-    rows, total_cost, total_value = [], 0.0, 0.0
-    for _, p in portfolio.iterrows():
-        raw = str(p.get("Ticker", "")).strip().upper()
-        qty = safe_num(p.get("Quantity")) or 0
-        avg = safe_num(p.get("Average Buy Price")) or 0
-        if not raw or qty <= 0:
-            continue
-        mkt = str(p.get("Market", "USA"))
-        if mkt == "India NSE":
-            sym = raw if raw.endswith(".NS") else raw.removesuffix(".BO") + ".NS"
-        elif mkt == "India BSE":
-            sym = raw if raw.endswith(".BO") else raw.removesuffix(".NS") + ".BO"
-        elif mkt == "Crypto":
-            sym = raw if "-" in raw else raw + "-USD"
-        else:
-            sym = raw
-        try:
-            q = yf.Ticker(sym).history(period="5d", interval="1d")
-            if q.empty:
-                raise ValueError("Quote unavailable")
-            price = float(q["Close"].dropna().iloc[-1])
-            cost = qty * avg
-            value = qty * price
-            pnl = value - cost
-            total_cost += cost
-            total_value += value
-            rows.append({"Ticker": sym, "Quantity": qty, "Avg cost": avg, "Latest price": price,
-                         "Invested value": cost, "Market value": value, "Unrealised P/L": pnl,
-                         "P/L %": (pnl/cost*100) if cost else None})
-        except Exception as ex:
-            rows.append({"Ticker": sym, "Error": str(ex)})
-    if rows:
-        out = pd.DataFrame(rows)
-        st.dataframe(out, use_container_width=True, hide_index=True)
-        if total_cost:
-            pnl_total = total_value - total_cost
-            a,b,c = st.columns(3)
-            a.metric("Invested value", f"{total_cost:,.2f}")
-            b.metric("Current value", f"{total_value:,.2f}")
-            c.metric("Unrealised P/L", f"{pnl_total:,.2f}", f"{pnl_total/total_cost*100:.2f}%")
-            st.caption("Portfolio totals are meaningful only when all holdings are in the same currency. This MVP does not convert INR and USD.")
+with etfs_tab:
+    st.markdown("## ETF & fund research")
+    st.caption("Search exchange-traded funds and mutual funds. Fund-specific data is shown only when supplied by the provider.")
+    def search_funds(term):
+        if len((term or "").strip()) < 2:
+            return []
+        return [(m["label"], m) for m in _lookup_instruments_cached(term, market)
+                if m.get("quote_type", "").upper() in {"ETF", "MUTUALFUND"}][:15]
+    fund = st_searchbox(
+        search_function=search_funds,
+        placeholder="Type 2+ letters: NIFTYBEES, SPY, QQQ, VOO…",
+        label="",
+        key="etf_live_search_v11",
+        debounce=250,
+        default_use_searchterm=True,
+        clear_on_submit=False,
+        edit_after_submit="option",
+        rerun_on_update=True,
+    )
+    if isinstance(fund, dict) and fund.get("symbol"):
+        fsym = fund["symbol"]
+        st.caption(f'✓ Selected: {fund.get("name", fsym)} · {fsym}')
+        if st.button("Analyse ETF  →", type="primary", key="analyse_etf_v11"):
+            with st.spinner("Loading fund data…"):
+                try:
+                    fd = analyse(fsym)
+                    f1,f2,f3,f4 = st.columns(4)
+                    f1.metric("Latest price", fmt_num(fd["last"]))
+                    f2.metric("1-year return", fmt_num(fd["ret1y"], True))
+                    f3.metric("Annualised volatility", fmt_num(fd["vol"], True))
+                    f4.metric("Analyst target upside", fmt_num(fd["upside"], True) if fd["upside"] is not None else "Not supplied")
+                    st.markdown("### Fund profile")
+                    fi = fd["info"]
+                    metric_row([
+                        ("Fund family", fi.get("fundFamily")),
+                        ("Category", fi.get("category")),
+                        ("Total net assets", fmt_num(safe_num(fi.get("totalAssets")))),
+                        ("Expense ratio", fmt_num(safe_num(fi.get("annualReportExpenseRatio")), True)),
+                        ("Yield", fmt_num(safe_num(fi.get("yield")), True)),
+                        ("Beta (3Y)", fmt_num(safe_num(fi.get("beta3Year")))),
+                        ("Holdings count", fi.get("holdingsCount")),
+                        ("Analyst target", fmt_num(fd["upside"], True) if fd["upside"] is not None else None),
+                    ])
+                    st.markdown("### Price history")
+                    st.line_chart(fd["hist"]["Close"], height=280)
+                    st.markdown("### ETF due-diligence checklist")
+                    st.markdown("- Expense ratio and tracking difference\n- Liquidity, bid–ask spread and average traded value\n- Index methodology and concentration\n- Top holdings, sector and country exposure\n- Replication method, securities lending and fund size")
+                    st.caption("Tracking error and full holdings data are not consistently available from this provider; check the fund issuer factsheet before investing.")
+                except Exception as ex:
+                    st.error(str(ex))
     else:
-        st.info("Add at least one holding with quantity greater than zero, then refresh.")
-st.caption("Portfolio entries are held in the current app session; this MVP does not yet provide permanent cloud storage, tax-lot accounting or currency conversion.")
+        st.markdown("<div class='section-card'><b>ETF research checklist</b><p>Search an ETF above to inspect available price, return, volatility and fund profile data.</p></div>", unsafe_allow_html=True)
 
-st.divider()
-st.caption("Important: For research and education only. Not financial advice. Data may be delayed, incomplete, revised or unavailable. Yahoo Finance/yfinance is unofficial and is not a guaranteed real-time or licensed market-data feed. Never trade solely on this score.")
+with crypto_tab:
+    st.header("💼 Portfolio Manager")
+    st.caption("Add each holding's ticker, market, quantity and average buy price. Latest available quotes and unrealised P/L are fetched automatically when you click Refresh portfolio.")
+    default_portfolio = pd.DataFrame([
+        {"Ticker": "RELIANCE", "Market": "India NSE", "Quantity": 0.0, "Average Buy Price": 0.0},
+        {"Ticker": "AAPL", "Market": "USA", "Quantity": 0.0, "Average Buy Price": 0.0},
+        {"Ticker": "BTC", "Market": "Crypto", "Quantity": 0.0, "Average Buy Price": 0.0},
+    ])
+    portfolio = st.data_editor(
+        default_portfolio,
+        num_rows="dynamic",
+        use_container_width=True,
+        column_config={
+            "Ticker": st.column_config.TextColumn("Ticker", required=True),
+            "Market": st.column_config.SelectboxColumn("Market", options=["India NSE", "India BSE", "USA", "Crypto"], required=True),
+            "Quantity": st.column_config.NumberColumn("Quantity", min_value=0.0, step=1.0),
+            "Average Buy Price": st.column_config.NumberColumn("Average Buy Price", min_value=0.0, step=0.01),
+        },
+        key="portfolio_editor",
+    )
+    if st.button("Refresh portfolio", type="secondary"):
+        rows, total_cost, total_value = [], 0.0, 0.0
+        for _, p in portfolio.iterrows():
+            raw = str(p.get("Ticker", "")).strip().upper()
+            qty = safe_num(p.get("Quantity")) or 0
+            avg = safe_num(p.get("Average Buy Price")) or 0
+            if not raw or qty <= 0:
+                continue
+            mkt = str(p.get("Market", "USA"))
+            if mkt == "India NSE":
+                sym = raw if raw.endswith(".NS") else raw.removesuffix(".BO") + ".NS"
+            elif mkt == "India BSE":
+                sym = raw if raw.endswith(".BO") else raw.removesuffix(".NS") + ".BO"
+            elif mkt == "Crypto":
+                sym = raw if "-" in raw else raw + "-USD"
+            else:
+                sym = raw
+            try:
+                q = yf.Ticker(sym).history(period="5d", interval="1d")
+                if q.empty:
+                    raise ValueError("Quote unavailable")
+                price = float(q["Close"].dropna().iloc[-1])
+                cost = qty * avg
+                value = qty * price
+                pnl = value - cost
+                total_cost += cost
+                total_value += value
+                rows.append({"Ticker": sym, "Quantity": qty, "Avg cost": avg, "Latest price": price,
+                             "Invested value": cost, "Market value": value, "Unrealised P/L": pnl,
+                             "P/L %": (pnl/cost*100) if cost else None})
+            except Exception as ex:
+                rows.append({"Ticker": sym, "Error": str(ex)})
+        if rows:
+            out = pd.DataFrame(rows)
+            st.dataframe(out, use_container_width=True, hide_index=True)
+            if total_cost:
+                pnl_total = total_value - total_cost
+                a,b,c = st.columns(3)
+                a.metric("Invested value", f"{total_cost:,.2f}")
+                b.metric("Current value", f"{total_value:,.2f}")
+                c.metric("Unrealised P/L", f"{pnl_total:,.2f}", f"{pnl_total/total_cost*100:.2f}%")
+                st.caption("Portfolio totals are meaningful only when all holdings are in the same currency. This MVP does not convert INR and USD.")
+        else:
+            st.info("Add at least one holding with quantity greater than zero, then refresh.")
+    st.caption("Portfolio entries are held in the current app session; this MVP does not yet provide permanent cloud storage, tax-lot accounting or currency conversion.")
+
+with portfolio_tab:
+    st.caption("Important: For research and education only. Not financial advice. Data may be delayed, incomplete, revised or unavailable. Yahoo Finance/yfinance is unofficial and is not a guaranteed real-time or licensed market-data feed. Never trade solely on this score.")
+
+with reports_tab:
+    st.markdown("## Research reports")
+    st.caption("Downloadable reports can be added from analysed assets and portfolio holdings.")
+    st.markdown("<div class='section-card'><b>Research notes</b><p>Use the Stocks, ETFs and Crypto tabs to inspect individual assets. Use Portfolio to calculate holding-level performance.</p></div>", unsafe_allow_html=True)
+    st.info("Automated PDF research reports and persistent watchlists are planned as a subsequent feature; this version does not claim to generate them yet.")
