@@ -12,25 +12,41 @@ from urllib.parse import quote
 st.set_page_config(page_title="AI Stock Analyst", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
-.block-container {padding-top:1.35rem; padding-bottom:3rem; max-width:1440px}
-[data-testid="stAppViewContainer"] {background:linear-gradient(135deg,#f4f7fb 0%,#eef3f9 55%,#f8fafc 100%)}
-[data-testid="stSidebar"] {background:#101c32; color:#eef4ff}
-[data-testid="stSidebar"] * {color:#eef4ff !important}
-[data-testid="stMetric"] {background:linear-gradient(145deg,#ffffff,#f5f8fc); padding:15px 17px; border:1px solid #dce5f0; border-radius:15px; box-shadow:0 5px 16px rgba(20,42,75,.06); min-height:112px}
-[data-testid="stMetricLabel"] {color:#53657d !important; font-weight:650}
-[data-testid="stMetricValue"] {color:#12233d !important; font-weight:750}
-.verdict {padding:22px 24px;border-radius:18px;background:linear-gradient(110deg,#132844,#203e61);color:#f8fbff;border:1px solid #294b70;box-shadow:0 8px 22px rgba(16,36,64,.12);margin:12px 0 18px}
-.verdict h2 {color:#fff !important}
-.signal-card {padding:18px 19px;border-radius:16px;border:1px solid #d9e3ef;background:#fff;min-height:126px;box-shadow:0 5px 16px rgba(20,42,75,.055)}
-.signal-title {font-size:.76rem;font-weight:750;letter-spacing:.075em;color:#62738a;margin-bottom:9px}
-.signal-value {font-size:1.42rem;font-weight:800;line-height:1.25;color:#172b49;overflow-wrap:anywhere}
-.signal-note {font-size:.82rem;color:#687a91;margin-top:9px}
-.section-card {padding:16px 18px;border-radius:15px;border:1px solid #dce5f0;background:#fff;margin:8px 0;box-shadow:0 4px 14px rgba(20,42,75,.04)}
-.data-cell {background:#fff;border:1px solid #dce5f0;border-radius:12px;padding:12px 14px;margin:4px 0;min-height:78px;box-shadow:0 3px 10px rgba(20,42,75,.035)}
-.data-label {font-size:.76rem;color:#687a91;font-weight:650;margin-bottom:5px}
-.data-value {font-size:1.05rem;color:#172b49;font-weight:750;overflow-wrap:anywhere}
-.small {color:#718096;font-size:.84rem}
-[data-testid="stAlert"] {border-radius:13px}
+:root { --ink:#eaf2ff; --muted:#9eb0ca; --panel:#14243b; --line:rgba(155,185,225,.18); --cyan:#55d6ff; --violet:#9275ff; }
+.block-container {padding-top:1.35rem; padding-bottom:3rem; max-width:1500px}
+[data-testid="stAppViewContainer"] {background:radial-gradient(ellipse at 12% 0%,rgba(47,104,173,.30),transparent 34%),radial-gradient(ellipse at 90% 8%,rgba(119,73,194,.22),transparent 30%),linear-gradient(145deg,#071321 0%,#0b1930 48%,#101d35 100%); color:#eaf2ff}
+[data-testid="stHeader"] {background:rgba(7,19,33,.72)}
+[data-testid="stSidebar"] {background:linear-gradient(180deg,#101e35,#0a1425); border-right:1px solid rgba(117,157,210,.2)}
+[data-testid="stSidebar"] * {color:#eaf2ff !important}
+[data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li {color:#d5e2f5}
+h1,h2,h3,h4 {color:#f4f8ff !important; letter-spacing:-.025em}
+.stCaption, [data-testid="stCaptionContainer"] {color:#9eb0ca !important}
+[data-testid="stMetric"] {background:linear-gradient(145deg,rgba(25,48,77,.96),rgba(16,32,54,.96)); padding:16px 18px; border:1px solid rgba(112,167,225,.25); border-radius:18px; box-shadow:0 10px 28px rgba(0,0,0,.20); min-height:112px; transition:transform .18s ease,border-color .18s ease}
+[data-testid="stMetric"]:hover {transform:translateY(-3px);border-color:rgba(85,214,255,.65)}
+[data-testid="stMetricLabel"] {color:#9fb5d2 !important; font-weight:650}
+[data-testid="stMetricValue"] {color:#f4f8ff !important; font-weight:800}
+.verdict {padding:24px 26px;border-radius:22px;background:linear-gradient(115deg,#172f50 0%,#243a67 55%,#40346e 100%);color:#f8fbff;border:1px solid rgba(132,174,255,.34);box-shadow:0 16px 38px rgba(0,0,0,.25);margin:14px 0 20px;position:relative;overflow:hidden}
+.verdict:after {content:"";position:absolute;width:190px;height:190px;border-radius:50%;right:-55px;top:-90px;background:rgba(85,214,255,.12);filter:blur(2px)}
+.verdict h2 {color:#fff !important; font-size:1.55rem}
+.signal-card {padding:19px 20px;border-radius:18px;border:1px solid rgba(130,169,220,.24);background:linear-gradient(145deg,#182c49,#112139);min-height:130px;box-shadow:0 9px 24px rgba(0,0,0,.18)}
+.signal-title {font-size:.76rem;font-weight:750;letter-spacing:.09em;color:#9eb5d3;margin-bottom:9px;text-transform:uppercase}
+.signal-value {font-size:1.45rem;font-weight:850;line-height:1.25;color:#f3f8ff;overflow-wrap:anywhere}
+.signal-note {font-size:.82rem;color:#9eb0ca;margin-top:9px}
+.section-card {padding:18px 20px;border-radius:18px;border:1px solid rgba(130,169,220,.2);background:linear-gradient(145deg,rgba(23,43,70,.95),rgba(15,31,52,.95));margin:10px 0;box-shadow:0 8px 22px rgba(0,0,0,.15)}
+.data-cell {background:linear-gradient(145deg,#1a3150,#12243c);border:1px solid rgba(122,169,224,.22);border-radius:15px;padding:14px 16px;margin:5px 0;min-height:82px;box-shadow:0 5px 15px rgba(0,0,0,.14);transition:transform .18s ease,border-color .18s ease}
+.data-cell:hover {transform:translateY(-2px);border-color:rgba(85,214,255,.55)}
+.data-label {font-size:.76rem;color:#9eb5d3;font-weight:700;margin-bottom:6px}
+.data-value {font-size:1.08rem;color:#f4f8ff;font-weight:800;overflow-wrap:anywhere}
+.small {color:#9eb0ca;font-size:.84rem}
+[data-testid="stAlert"] {border-radius:15px;border:1px solid rgba(130,169,220,.22)}
+.stButton>button, [data-testid="stFormSubmitButton"] button {border-radius:12px;border:1px solid rgba(85,214,255,.4);background:linear-gradient(110deg,#17658a,#5146a5);color:white;font-weight:750;box-shadow:0 7px 18px rgba(29,91,151,.24);transition:all .18s ease}
+.stButton>button:hover, [data-testid="stFormSubmitButton"] button:hover {border-color:#8de7ff;filter:brightness(1.12);transform:translateY(-1px)}
+[data-baseweb="select"]>div, [data-baseweb="input"]>div, [data-baseweb="textarea"]>div {background:#132640 !important;border:1px solid rgba(133,171,220,.3) !important;border-radius:11px !important;color:#f4f8ff !important}
+[data-baseweb="tab-list"] {gap:8px;background:rgba(17,35,58,.75);padding:7px;border:1px solid rgba(130,169,220,.18);border-radius:14px}
+[data-baseweb="tab"] {border-radius:10px;color:#a9bdd8}
+[data-baseweb="tab"][aria-selected="true"] {background:linear-gradient(110deg,#17658a,#5146a5);color:#fff}
+[data-testid="stDataFrame"] {border:1px solid rgba(130,169,220,.2);border-radius:14px;overflow:hidden}
+hr {border-color:rgba(130,169,220,.18)}
 </style>
 """, unsafe_allow_html=True)
 
@@ -99,10 +115,17 @@ def display_value(x, pct=False, currency=False):
 
 
 def metric_row(items, columns=4):
-    """Render compact, aligned data tiles; missing provider values are labelled cleanly."""
+    """Render only populated data tiles; suppress repeated missing-value boxes."""
+    cleaned = []
+    for label, value in items:
+        missing = value is None or (isinstance(value, str) and value.strip().lower() in {"none", "nan", "", "null", "n/a", "not available"})
+        if not missing:
+            cleaned.append((label, str(value)))
+    if not cleaned:
+        st.caption("No verified data available for this section from the current data provider.")
+        return
     cols = st.columns(columns)
-    for i, (label, value) in enumerate(items):
-        text_value = "Not available" if value is None or (isinstance(value, str) and value.strip().lower() in {"none", "nan", ""}) else str(value)
+    for i, (label, text_value) in enumerate(cleaned):
         cols[i % columns].markdown(
             f'<div class="data-cell"><div class="data-label">{label}</div><div class="data-value">{text_value}</div></div>',
             unsafe_allow_html=True,
@@ -191,14 +214,61 @@ def official_announcement_links(symbol):
         "US SEC EDGAR company search": f"https://www.sec.gov/edgar/search/#/q={quote(clean)}"
     }
 
+# Curated Indian equity aliases make common NSE/BSE names reliable even when
+# Yahoo Finance global search ranks unrelated US symbols first.
+INDIAN_EQUITY_DIRECTORY = [
+    ("Bharat Electronics Limited", "BEL"),
+    ("Reliance Industries Limited", "RELIANCE"),
+    ("Tata Consultancy Services Limited", "TCS"),
+    ("HDFC Bank Limited", "HDFCBANK"),
+    ("ICICI Bank Limited", "ICICIBANK"),
+    ("State Bank of India", "SBIN"),
+    ("Infosys Limited", "INFY"),
+    ("Bharti Airtel Limited", "BHARTIARTL"),
+    ("Larsen & Toubro Limited", "LT"),
+    ("Tata Motors Limited", "TATAMOTORS"),
+    ("Mahindra & Mahindra Limited", "M&M"),
+    ("ITC Limited", "ITC"),
+    ("Hindustan Unilever Limited", "HINDUNILVR"),
+    ("Wipro Limited", "WIPRO"),
+    ("Adani Enterprises Limited", "ADANIENT"),
+    ("Adani Ports and Special Economic Zone Limited", "ADANIPORTS"),
+    ("Axis Bank Limited", "AXISBANK"),
+    ("Kotak Mahindra Bank Limited", "KOTAKBANK"),
+    ("Maruti Suzuki India Limited", "MARUTI"),
+    ("Sun Pharmaceutical Industries Limited", "SUNPHARMA"),
+    ("NTPC Limited", "NTPC"),
+    ("Power Grid Corporation of India Limited", "POWERGRID"),
+    ("Tata Steel Limited", "TATASTEEL"),
+    ("Titan Company Limited", "TITAN"),
+    ("Bajaj Finance Limited", "BAJFINANCE"),
+    ("Bajaj Finserv Limited", "BAJAJFINSV"),
+    ("Asian Paints Limited", "ASIANPAINT"),
+    ("UltraTech Cement Limited", "ULTRACEMCO"),
+    ("Coal India Limited", "COALINDIA"),
+    ("HCL Technologies Limited", "HCLTECH"),
+    ("Eternal Limited (formerly Zomato)", "ETERNAL"),
+    ("Jio Financial Services Limited", "JIOFIN"),
+]
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _lookup_instruments_cached(q, market_choice):
-    """Short-lived cache prevents repeat provider lookups while the user types."""
-    try:
-        results = yf.Search(q, max_results=12, news_count=0).quotes or []
-    except Exception:
-        return []
+    """Return local Indian matches first, then provider search results."""
+    ql = q.casefold().strip()
     found = []
+    if market_choice in ("Auto detect", "India (NSE)", "India (BSE)"):
+        for name, base in INDIAN_EQUITY_DIRECTORY:
+            if ql in name.casefold() or ql in base.casefold():
+                suffix = ".BO" if market_choice == "India (BSE)" else ".NS"
+                symbol = base + suffix
+                found.append({"label": f"{name} · {symbol} · NSE/BSE Equity", "symbol": symbol,
+                              "name": name, "exchange": "NSI" if suffix == ".NS" else "BSE",
+                              "quote_type": "EQUITY"})
+
+    try:
+        results = yf.Search(q, max_results=20, news_count=0).quotes or []
+    except Exception:
+        results = []
     for item in results:
         symbol = item.get("symbol")
         name = item.get("longname") or item.get("shortname") or item.get("name") or symbol
@@ -212,12 +282,19 @@ def _lookup_instruments_cached(q, market_choice):
             continue
         if market_choice == "USA" and (symbol.endswith((".NS", ".BO")) or exch in {"NSI", "BSE"}):
             continue
-        found.append({"label": f"{name} · {symbol} · {qt or 'Instrument'}", "symbol": symbol, "name": str(name), "exchange": exch, "quote_type": qt})
+        # In Auto detect, retain global results but avoid duplicate curated symbols.
+        if any(x["symbol"].casefold() == symbol.casefold() for x in found):
+            continue
+        found.append({"label": f"{name} · {symbol} · {qt or 'Instrument'}", "symbol": symbol,
+                      "name": str(name), "exchange": exch, "quote_type": qt})
+
     if market_choice == "Auto detect":
-        ql = q.lower()
-        indian_context = any(k in ql for k in ("reliance", "tata", "infosys", "hdfc", "icici", "bharti", "adani", "wipro", "sbi", "state bank", "larsen", "mahindra"))
-        if indian_context:
-            found.sort(key=lambda x: (0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1, 0 if x["name"].lower().startswith(ql) else 1, x["name"].lower()))
+        # Indian matches are deliberately ranked first for ambiguous short codes
+        # (e.g. BEL), followed by exact-name matches and remaining global results.
+        found.sort(key=lambda x: (
+            0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1,
+            0 if x["name"].casefold().startswith(ql) or x["symbol"].casefold().startswith(ql) else 1,
+            x["name"].casefold()))
     return found
 
 def search_instruments(query, market_choice):
@@ -226,7 +303,7 @@ def search_instruments(query, market_choice):
     if len(q) < 2:
         return []
     matches = _lookup_instruments_cached(q, market_choice)
-    return [(m["label"], m) for m in matches]
+    return [(m["label"], m) for m in matches[:15]]
 
 def analyse(symbol):
     t = yf.Ticker(symbol)
@@ -469,10 +546,11 @@ if go and selected_symbol:
                 st.info("Buy zone is not available: the required price history or ATR data is missing. No range has been invented.")
             st.markdown("### Price history")
             st.line_chart(d["hist"]["Close"], height=260)
-            st.markdown("### Score breakdown")
-            st.caption(f'{d["score_coverage"]} of 8 scoring factors available. Unavailable factors are excluded rather than treated as zero.')
-            for r in d["reasons"]:
-                if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}:
+            valid_reasons = [r for r in d["reasons"] if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}]
+            if valid_reasons:
+                st.markdown("### Score breakdown")
+                st.caption(f'{d["score_coverage"]} of 8 scoring factors available. Unavailable factors are excluded rather than treated as zero.')
+                for r in valid_reasons:
                     st.write("• " + str(r))
 
             up_col, down_col = st.columns(2)
