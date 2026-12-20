@@ -426,7 +426,18 @@ def analyse(symbol):
     loss = (-delta.clip(upper=0)).rolling(14).mean()
     rs = gain / loss.replace(0, np.nan)
     rsi_series = 100 - (100/(1+rs))
+    # A zero average loss means RSI is 100 when gains exist; if both
+    # average gain and loss are zero, treat the flat market as RSI 50.
+    rsi_series = rsi_series.where(loss != 0, np.where(gain > 0, 100.0, 50.0))
     rsi = safe_num(rsi_series.iloc[-1])
+    # Classify short-term RSI direction from the last five valid RSI readings.
+    rsi_recent = rsi_series.dropna().tail(5)
+    rsi_momentum = "Not available"
+    rsi_momentum_change = None
+    if len(rsi_recent) >= 4:
+        rsi_momentum_change = safe_num(rsi_recent.iloc[-1] - rsi_recent.iloc[0])
+        if rsi_momentum_change is not None:
+            rsi_momentum = "Upward" if rsi_momentum_change >= 2.0 else "Downward" if rsi_momentum_change <= -2.0 else "Consolidation"
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
     macd = ema12-ema26
@@ -576,30 +587,8 @@ def analyse(symbol):
 
 overview_tab, stocks_tab, etfs_tab, crypto_tab = st.tabs(["Overview", "Stocks", "ETFs", "Crypto"])
 with overview_tab:
-    st.markdown("## Overview")
-    st.caption("A single place to discover investments, understand risk and monitor your portfolio.")
-    top1, top2, top3, top4 = st.columns(4)
-    top1.markdown("<div class='dash-card'><div class='dash-kicker'>MARKET COVERAGE</div><div class='dash-number'>India + USA</div><div class='dash-sub'>Equities and global listings</div></div>", unsafe_allow_html=True)
-    top2.markdown("<div class='dash-card'><div class='dash-kicker'>ASSET CLASSES</div><div class='dash-number'>3</div><div class='dash-sub'>Stocks · ETFs · Crypto</div></div>", unsafe_allow_html=True)
-    top3.markdown("<div class='dash-card'><div class='dash-kicker'>ANALYSIS TOOLS</div><div class='dash-number'>20+</div><div class='dash-sub'>Valuation, trend and risk metrics</div></div>", unsafe_allow_html=True)
-    top4.markdown("<div class='dash-card'><div class='dash-kicker'>RESEARCH TOOLS</div><div class='dash-number'>20+</div><div class='dash-sub'>Valuation, momentum and risk checks</div></div>", unsafe_allow_html=True)
-
-    left, right = st.columns([1.55, 1])
-    with left:
-        st.markdown("### Research workspace")
-        r1, r2 = st.columns(2)
-        r1.markdown("<div class='dash-card'><div class='dash-kicker'>01 · EQUITIES</div><div class='dash-number'>Stocks</div><div class='dash-sub'>Company financials, valuation, technical signals, analyst targets and news.</div></div>", unsafe_allow_html=True)
-        r2.markdown("<div class='dash-card'><div class='dash-kicker'>02 · FUNDS</div><div class='dash-number'>ETFs</div><div class='dash-sub'>Expense ratio, fund category, assets, yield, returns and risk.</div></div>", unsafe_allow_html=True)
-        r3, r4 = st.columns(2)
-        r3.markdown("<div class='dash-card'><div class='dash-kicker'>03 · DIGITAL ASSETS</div><div class='dash-number'>Crypto</div><div class='dash-sub'>Price history, momentum, volatility and market context.</div></div>", unsafe_allow_html=True)
-        r4.markdown("<div class='dash-card'><div class='dash-kicker'>04 · DECISION SUPPORT</div><div class='dash-number'>Risk</div><div class='dash-sub'>Understand volatility, support, resistance and downside factors.</div></div>", unsafe_allow_html=True)
-        st.markdown("### How to use the research desk")
-        st.markdown("<div class='section-card'><b>Discover</b> — Search an instrument using live suggestions.<br><br><b>Analyse</b> — Review valuation, fundamentals, technical trend and downside risks.<br><br><b>Track</b> — Review the latest data and compare the asset with alternatives.</div>", unsafe_allow_html=True)
-    with right:
-        st.markdown("<div class='ai-panel'><div style='font-weight:800;color:#18332c'>AI Research Assistant</div><div class='ai-orb'></div><div style='text-align:center;font-size:1.05rem;font-weight:800;color:#173d31'>What would you like to understand?</div><div style='text-align:center;color:#809087;font-size:.8rem;margin:8px 0 14px'>Choose a research topic to get started</div><div style='text-align:center'><span class='quick-chip'>Valuation</span><span class='quick-chip'>Risk</span><span class='quick-chip'>ETF costs</span><span class='quick-chip'>Technical trend</span></div><div style='margin-top:18px;padding:12px;background:#f5f7f4;border:1px solid #e4eae5;border-radius:12px;color:#829188;font-size:.82rem'>Research assistant panel preview. Explanations are available within each asset analysis.</div></div>", unsafe_allow_html=True)
-        st.markdown("<div class='section-card'><b>Data quality note</b><p style='font-size:.82rem'>Prices and fundamentals are sourced from Yahoo Finance via yfinance. Data may be delayed or incomplete.</p></div>", unsafe_allow_html=True)
-
-    st.divider()
+    st.markdown("## Stock Rally Detection")
+    st.caption("Select a stock to check early rally signals. Green = positive, Red = negative, Yellow = unclear or data unavailable.")
     st.markdown("## 🚀 Stock Rally Detection System")
     st.caption("किसी शेयर में तेजी के शुरुआती संकेत खोजें। हर रंग उपलब्ध डेटा पर आधारित है; Yellow का अर्थ है कि भरोसेमंद डेटा नहीं मिला या संकेत स्पष्ट नहीं है।")
     rally_instrument = render_live_search(
@@ -762,7 +751,8 @@ with stocks_tab:
                 st.markdown("### Technical & entry signals")
                 technical_rows = [
                     ("SMA 20", fmt_num(d["sma20"])), ("SMA 50", fmt_num(d["sma50"])),
-                    ("SMA 200", fmt_num(d["sma200"])), ("RSI 14", fmt_num(d["rsi"])),
+                    ("SMA 200", fmt_num(d["sma200"])), ("Current RSI (14)", fmt_num(d["rsi"])),
+                    ("RSI Momentum", d["rsi_momentum"]),
                     ("52-week high", fmt_num(d["high52"])), ("52-week low", fmt_num(d["low52"])),
                     ("1-year return", fmt_num(d["ret1y"], True)),
                     ("MACD", "Bullish" if d["macd_bull"] else "Bearish"),
@@ -848,22 +838,24 @@ with etfs_tab:
             with st.spinner("Loading fund data…"):
                 try:
                     fd = analyse(fsym)
-                    f1, f2, f3, f4 = st.columns(4)
+                    f1, f2, f3 = st.columns(3)
                     f1.metric("Latest price", fmt_num(fd["last"]))
                     f2.metric("1-year return", fmt_num(fd["ret1y"], True))
                     f3.metric("Annualised volatility", fmt_num(fd["vol"], True))
-                    # ETFs use technical price zones instead of analyst-consensus targets.
-                    # Buy range is derived from SMA20/SMA50 and ATR; sell range uses
-                    # the recent 60-session resistance plus an ATR buffer.
-                    if fd.get("support") is not None and fd.get("resistance") is not None:
+                    # Display ranges in a full-width section to prevent Streamlit metric truncation.
+                    buy_low, buy_high = fd.get("buy_low"), fd.get("buy_high")
+                    valid_buy_range = (buy_low is not None and buy_high is not None and np.isfinite(buy_low) and np.isfinite(buy_high) and 0 < buy_low <= buy_high)
+                    if fd.get("resistance") is not None:
                         atr = fd.get("atr14")
                         sell_low = fd["resistance"]
-                        sell_high = fd["resistance"] + (0.5 * atr if atr is not None else 0)
-                        f4.metric("Buy range", f'{fmt_num(fd["buy_low"])} – {fmt_num(fd["buy_high"])}' if fd.get("buy_low") is not None and fd.get("buy_high") is not None else "Not enough data")
-                        st.metric("Sell range", f'{fmt_num(sell_low)} – {fmt_num(sell_high)}')
+                        sell_high = sell_low + (0.5 * atr if atr is not None and np.isfinite(atr) else 0)
+                        sell_text = f'{sell_low:,.2f} – {sell_high:,.2f}'
                     else:
-                        f4.metric("Buy range", f'{fmt_num(fd["buy_low"])} – {fmt_num(fd["buy_high"])}' if fd.get("buy_low") is not None and fd.get("buy_high") is not None else "Not enough data")
-                        st.metric("Sell range", "Not enough data")
+                        sell_text = "Not enough data"
+                    buy_text = f'{buy_low:,.2f} – {buy_high:,.2f}' if valid_buy_range else "Not enough data"
+                    br1, br2 = st.columns(2)
+                    br1.markdown(f'<div class="section-card"><div class="data-label">ETF BUY RANGE</div><div class="data-value" style="font-size:1.35rem;white-space:normal;overflow-wrap:anywhere">{buy_text}</div></div>', unsafe_allow_html=True)
+                    br2.markdown(f'<div class="section-card"><div class="data-label">ETF SELL RANGE</div><div class="data-value" style="font-size:1.35rem;white-space:normal;overflow-wrap:anywhere">{sell_text}</div></div>', unsafe_allow_html=True)
                     fi = fd["info"]
                     st.caption("Ranges are technical reference zones based on moving averages, ATR and recent resistance—not guaranteed execution prices or investment advice.")
                     st.markdown("### Fund profile")
@@ -873,6 +865,8 @@ with etfs_tab:
                         ("Total net assets", fmt_num(safe_num(fi.get("totalAssets")))),
                         ("Expense ratio", fmt_num(safe_num(fi.get("annualReportExpenseRatio")), True)),
                         ("Yield", fmt_num(safe_num(fi.get("yield")), True)),
+                        ("Current RSI (14)", fmt_num(fd["rsi"])),
+                        ("RSI Momentum", fd["rsi_momentum"]),
                         ("Beta (3Y)", fmt_num(safe_num(fi.get("beta3Year")))),
                         ("Holdings count", fi.get("holdingsCount")),
                     ])
@@ -912,7 +906,8 @@ with crypto_tab:
                     st.line_chart(cd["hist"]["Close"], height=280)
                     st.markdown("### Technical indicators")
                     metric_row([
-                        ("RSI 14", fmt_num(cd["rsi"])),
+                        ("Current RSI (14)", fmt_num(cd["rsi"])),
+                        ("RSI Momentum", cd["rsi_momentum"]),
                         ("SMA 20", fmt_num(cd["sma20"])),
                         ("SMA 50", fmt_num(cd["sma50"])),
                         ("SMA 200", fmt_num(cd["sma200"])),
