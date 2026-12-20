@@ -5,62 +5,60 @@ import pandas as pd
 import numpy as np
 import requests
 import os
-from streamlit_searchbox import st_searchbox
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-st.set_page_config(page_title="AI Stock Analyst", page_icon="📈", layout="wide")
+st.set_page_config(page_title="AI Stock Analyst | Investor Desk", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
-:root { --ink:#172b27; --muted:#61766d; --panel:#ffffff; --line:#d8e5dc; --jade:#087f68; --mint:#dff4eb; --gold:#c58a28; }
-.block-container {padding-top:1.45rem;padding-bottom:3rem;max-width:1500px}
-[data-testid="stAppViewContainer"] {background:linear-gradient(135deg,#f6f8f3 0%,#edf4ee 52%,#f8f4e9 100%);color:#172b27}
-[data-testid="stHeader"] {background:rgba(246,248,243,.92)}
-[data-testid="stSidebar"] {background:linear-gradient(180deg,#173b32 0%,#102b27 100%);border-right:1px solid #31594d}
-[data-testid="stSidebar"] * {color:#f4fbf6 !important}
-[data-testid="stMarkdownContainer"] p,[data-testid="stMarkdownContainer"] li {color:#344d43}
-h1,h2,h3,h4 {color:#173b32 !important;letter-spacing:-.025em}
-[data-testid="stSidebar"] h1,[data-testid="stSidebar"] h2,[data-testid="stSidebar"] h3 {color:#ffffff !important}
-.stCaption,[data-testid="stCaptionContainer"] {color:#71847a !important}
-[data-testid="stMetric"] {background:linear-gradient(145deg,#ffffff,#f1f7f1);padding:17px 18px;border:1px solid #d7e5d9;border-radius:18px;box-shadow:0 8px 24px rgba(30,70,48,.08);min-height:112px;transition:transform .18s ease,border-color .18s ease}
-[data-testid="stMetric"]:hover {transform:translateY(-3px);border-color:#69b99d}
-[data-testid="stMetricLabel"] {color:#60766a !important;font-weight:700}
-[data-testid="stMetricValue"] {color:#153d32 !important;font-weight:850}
-.verdict {padding:25px 27px;border-radius:22px;background:linear-gradient(115deg,#124c3d 0%,#087f68 60%,#c18a2b 145%);color:#fff;border:1px solid rgba(8,127,104,.25);box-shadow:0 14px 34px rgba(20,75,58,.17);margin:14px 0 20px;position:relative;overflow:hidden}
-.verdict h2 {color:#fff !important;font-size:1.55rem}
-.signal-card {padding:19px 20px;border-radius:18px;border:1px solid #d8e5dc;background:linear-gradient(145deg,#ffffff,#f1f7f1);min-height:130px;box-shadow:0 7px 20px rgba(30,70,48,.07)}
-.signal-title {font-size:.76rem;font-weight:800;letter-spacing:.09em;color:#60796b;margin-bottom:9px;text-transform:uppercase}
-.signal-value {font-size:1.45rem;font-weight:850;line-height:1.25;color:#124c3d;overflow-wrap:anywhere}
-.signal-note {font-size:.82rem;color:#71847a;margin-top:9px}
-.section-card,.data-cell {background:linear-gradient(145deg,#ffffff,#f1f7f1);border:1px solid #d8e5dc;border-radius:16px;box-shadow:0 6px 18px rgba(30,70,48,.06)}
-.section-card {padding:18px 20px;margin:10px 0}
-.data-cell {padding:14px 16px;margin:5px 0;min-height:82px;transition:transform .18s ease,border-color .18s ease}
-.data-cell:hover {transform:translateY(-2px);border-color:#69b99d}
-.data-label {font-size:.76rem;color:#60796b;font-weight:750;margin-bottom:6px}
-.data-value {font-size:1.08rem;color:#173b32;font-weight:850;overflow-wrap:anywhere}
-.small {color:#71847a;font-size:.84rem}
-.stButton>button,[data-testid="stFormSubmitButton"] button {border-radius:12px;border:1px solid #087f68;background:linear-gradient(110deg,#087f68,#c18a2b);color:#fff;font-weight:800;box-shadow:0 6px 16px rgba(8,127,104,.18);transition:all .18s ease}
-.stButton>button:hover,[data-testid="stFormSubmitButton"] button:hover {border-color:#c18a2b;filter:brightness(1.06);transform:translateY(-1px)}
-[data-baseweb="select"]>div,[data-baseweb="input"]>div,[data-baseweb="textarea"]>div {background:#ffffff !important;border:1px solid #cbdccf !important;border-radius:11px !important;color:#173b32 !important}
-[data-baseweb="select"] input,[data-baseweb="select"] span,[data-baseweb="input"] input {color:#173b32 !important}
-[data-baseweb="popover"],[data-baseweb="menu"],[role="listbox"],[role="option"] {background:#ffffff !important;color:#173b32 !important}
-[role="option"] *,[data-baseweb="menu"] * {color:#173b32 !important}
-[data-testid="stSidebar"] [data-baseweb="select"]>div {background:#f5faf6 !important}
-[data-testid="stSidebar"] [data-baseweb="select"] input,[data-testid="stSidebar"] [data-baseweb="select"] span {color:#173b32 !important}
-[data-testid="stSidebar"] [data-baseweb="popover"],[data-testid="stSidebar"] [role="listbox"],[data-testid="stSidebar"] [role="option"] {background:#f5faf6 !important;color:#173b32 !important}
-[data-baseweb="tab-list"] {gap:8px;background:#e7f0e8;padding:7px;border:1px solid #d4e2d6;border-radius:14px}
-[data-baseweb="tab"] {border-radius:10px;color:#536c5e}
-[data-baseweb="tab"][aria-selected="true"] {background:#087f68;color:#fff}
-[data-testid="stDataFrame"] {border:1px solid #d8e5dc;border-radius:14px;overflow:hidden}
-[data-testid="stAlert"] {border-radius:14px}
-hr {border-color:#d8e5dc}
+:root {--forest:#073d32;--forest2:#0b5544;--lime:#9be45b;--lime2:#c5f28b;--ink:#18332c;--muted:#71847b;--line:#e4eae5;--canvas:#f5f7f4}
+.block-container{padding-top:1.05rem;padding-bottom:3rem;max-width:1600px}
+[data-testid="stAppViewContainer"]{background:#f5f7f4;color:#18332c}
+[data-testid="stHeader"]{background:rgba(245,247,244,.96)}
+[data-testid="stSidebar"]{background:linear-gradient(180deg,#073d32,#052e27);border-right:1px solid #dce7df}
+[data-testid="stSidebar"] *{color:#f5fff7!important}
+[data-testid="stMarkdownContainer"] p,[data-testid="stMarkdownContainer"] li{color:#40564c}
+h1,h2,h3,h4{color:#103f33!important;letter-spacing:-.025em}
+.stCaption,[data-testid="stCaptionContainer"]{color:#7a8b82!important}
+[data-testid="stMetric"]{background:#fff;padding:17px 18px;border:1px solid #e4eae5;border-radius:18px;box-shadow:0 5px 18px rgba(18,55,39,.055);min-height:108px}
+[data-testid="stMetricLabel"]{color:#708279!important;font-weight:700}
+[data-testid="stMetricValue"]{color:#103f33!important;font-weight:850}
+.verdict{padding:24px 26px;border-radius:20px;background:linear-gradient(110deg,#073d32 0%,#0b7257 70%,#9be45b 150%);color:#fff;border:1px solid #cde9d2;box-shadow:0 10px 26px rgba(7,61,50,.13);margin:14px 0 20px}
+.verdict h2{color:#fff!important;font-size:1.5rem}
+.signal-card,.section-card,.data-cell{background:#fff;border:1px solid #e4eae5;border-radius:17px;box-shadow:0 5px 16px rgba(18,55,39,.05)}
+.signal-card{padding:18px 19px;min-height:126px}
+.signal-title,.data-label{font-size:.74rem;font-weight:800;letter-spacing:.07em;color:#71847b;margin-bottom:8px;text-transform:uppercase}
+.signal-value{font-size:1.38rem;font-weight:850;line-height:1.25;color:#0b5544;overflow-wrap:anywhere}
+.signal-note,.small{font-size:.82rem;color:#7a8b82;margin-top:8px}
+.section-card{padding:18px 20px;margin:10px 0}
+.data-cell{padding:14px 16px;margin:5px 0;min-height:80px}
+.data-value{font-size:1.06rem;color:#153f33;font-weight:820;overflow-wrap:anywhere}
+.stButton>button,[data-testid="stFormSubmitButton"] button{border-radius:12px;border:1px solid #0b5544;background:linear-gradient(110deg,#073d32,#0b7257);color:#fff;font-weight:800;box-shadow:0 5px 13px rgba(7,61,50,.12)}
+.stButton>button:hover{border-color:#9be45b;color:#fff;filter:brightness(1.06)}
+[data-baseweb="select"]>div,[data-baseweb="input"]>div,[data-baseweb="textarea"]>div{background:#fff!important;border:1px solid #dce5dd!important;border-radius:11px!important;color:#18332c!important}
+[data-baseweb="select"] input,[data-baseweb="select"] span,[data-baseweb="input"] input{color:#18332c!important}
+[data-baseweb="popover"],[data-baseweb="menu"],[role="listbox"],[role="option"]{background:#fff!important;color:#18332c!important}
+[role="option"] *,[data-baseweb="menu"] *{color:#18332c!important}
+[data-testid="stSidebar"] [data-baseweb="select"]>div{background:#fff!important}
+[data-testid="stSidebar"] [data-baseweb="select"] input,[data-testid="stSidebar"] [data-baseweb="select"] span{color:#18332c!important}
+[data-baseweb="tab-list"]{gap:7px;background:#edf2ed;padding:6px;border:1px solid #e2e9e2;border-radius:13px}
+[data-baseweb="tab"]{border-radius:9px;color:#5d7066}
+[data-baseweb="tab"][aria-selected="true"]{background:#073d32;color:#fff}
+[data-testid="stDataFrame"]{border:1px solid #e4eae5;border-radius:14px;overflow:hidden}
+[data-testid="stAlert"]{border-radius:13px}
+div[data-testid="stHorizontalBlock"]{gap:1rem}
+hr{border-color:#e1e9e2}
 </style>
 """, unsafe_allow_html=True)
 
-st.title("📈 AI Stock Analyst")
-st.caption("India + USA • Stocks + ETFs + Crypto • Fundamentals • Technicals • Valuation • Risk")
+brand_left, brand_right = st.columns([3, 2])
+with brand_left:
+    st.markdown("<div style='font-size:1.95rem;font-weight:850;color:#073d32;letter-spacing:-.04em'>◩ AI Stock Analyst</div><div style='color:#7a8b82;font-size:.88rem;margin-top:2px'>Research workspace · Stocks · ETFs · Crypto</div>", unsafe_allow_html=True)
+with brand_right:
+    st.markdown("<div style='text-align:right;padding-top:10px;color:#72847b;font-size:.82rem'>MARKET RESEARCH DESK &nbsp; • &nbsp; INDIA + GLOBAL</div>", unsafe_allow_html=True)
 
 with st.sidebar:
+    st.markdown("<div style='font-size:1.45rem;font-weight:850;color:#fff'>◩ Investor Desk</div><div style='font-size:.78rem;color:#b8d0c5;margin-bottom:18px'>Your market workspace</div>", unsafe_allow_html=True)
     st.header("Settings")
     market = st.selectbox("Market", ["Auto detect", "India (NSE)", "India (BSE)", "USA"])
     style = st.multiselect("Analysis horizon", ["Long-term (1–5 years)", "Swing / short-term"], default=["Long-term (1–5 years)", "Swing / short-term"])
@@ -479,27 +477,43 @@ def analyse(symbol):
 
     return locals()
 
-st.markdown("**Search by company name or ticker**")
-selected_instrument = st_searchbox(
-    search_function=lambda term: search_instruments(term, market),
-    placeholder="Type 2+ letters: Reliance, Tata, Apple, AAPL…",
-    label="",
-    key="company_autocomplete_v2",
-    debounce=250,
-    default_use_searchterm=True,
-    clear_on_submit=False,
-    edit_after_submit="option",
-    rerun_on_update=True,
-)
-if isinstance(selected_instrument, dict):
-    selected_symbol = selected_instrument.get("symbol", "")
-    st.caption(f"Selected: {selected_instrument.get('name', selected_symbol)} · {selected_symbol}")
-elif isinstance(selected_instrument, str) and selected_instrument.strip():
-    selected_symbol = resolve_symbol(selected_instrument, market)
+# Clean, predictable search controls (no third-party searchbox placeholders).
+st.markdown("### Find an investment")
+search_col, market_col = st.columns([3, 1])
+with search_col:
+    search_query = st.text_input(
+        "Search company, ETF, or crypto ticker",
+        placeholder="Try Reliance, BEL, NIFTYBEES, SPY, Bitcoin, BTC-USD…",
+        key="instrument_search_v10",
+        label_visibility="collapsed",
+    )
+with market_col:
+    st.caption("Search market is controlled from the sidebar.")
+
+search_matches = _lookup_instruments_cached(search_query, market) if len((search_query or "").strip()) >= 2 else []
+if search_matches:
+    option_labels = [f'{m["name"]} · {m["symbol"]} · {m["quote_type"]}' for m in search_matches[:15]]
+    selected_label = st.selectbox("Matching instruments", option_labels, label_visibility="collapsed", key="instrument_choice_v10")
+    selected_instrument = next((m for m in search_matches if f'{m["name"]} · {m["symbol"]} · {m["quote_type"]}' == selected_label), search_matches[0])
+    selected_symbol = selected_instrument["symbol"]
+    st.caption(f'✓ Selected: {selected_instrument["name"]} · {selected_symbol}')
+elif search_query and len(search_query.strip()) >= 2:
+    selected_symbol = resolve_symbol(search_query, market)
+    st.caption(f"Ticker to analyse: {selected_symbol}")
 else:
     selected_symbol = ""
 
-go = st.button("Analyse selected company / ticker", type="primary", use_container_width=True)
+go = st.button("Analyse investment  →", type="primary", use_container_width=True)
+
+if go and selected_symbol:
+    st.session_state["last_analysed_symbol_v10"] = selected_symbol
+
+active_symbol = st.session_state.get("last_analysed_symbol_v10", "")
+if active_symbol and not go:
+    selected_symbol = active_symbol
+
+if selected_symbol:
+    st.markdown("<div style='display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 16px'><span style='background:#e5f4e8;color:#0b5544;border:1px solid #cce7d0;border-radius:30px;padding:6px 12px;font-size:12px;font-weight:700'>OVERVIEW</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>FUNDAMENTALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>TECHNICALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>RISK</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>NEWS</span></div>", unsafe_allow_html=True)
 
 if go and selected_symbol:
     symbol = selected_symbol
