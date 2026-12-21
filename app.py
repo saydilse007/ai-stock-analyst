@@ -444,71 +444,128 @@ def load_nse_equity_directory():
     raise RuntimeError(f"NSE equity directory unavailable: {last_error}")
 
 
-def _rally_scan_metrics(hist, symbol, name):
-    """Return a technical rally candidate row from daily OHLCV data."""
-    if hist is None or hist.empty or "Close" not in hist or len(hist) < 22:
+def _rally_scan_metrics(hist, symbol, name, benchmark_returns=None):
+    """Score early setups separately from already-confirmed rallies using daily OHLCV."""
+    if hist is None or hist.empty or "Close" not in hist or len(hist) < 65:
         return None
-    h = hist.dropna(subset=["Close"]).copy()
-    if len(h) < 22: return None
+    h = hist.copy()
     close = pd.to_numeric(h["Close"], errors="coerce").dropna()
-    if len(close) < 22: return None
+    if len(close) < 65: return None
     last = safe_num(close.iloc[-1]); prev = safe_num(close.iloc[-2])
     if last is None or prev in (None, 0): return None
-    change = (last / prev - 1) * 100
-    volume_ratio = None
+    change1 = (last / prev - 1) * 100
+    change5 = (last / close.iloc[-6] - 1) * 100 if len(close) >= 6 and close.iloc[-6] else np.nan
+    change20 = (last / close.iloc[-21] - 1) * 100 if len(close) >= 21 and close.iloc[-21] else np.nan
+    change60 = (last / close.iloc[-61] - 1) * 100 if len(close) >= 61 and close.iloc[-61] else np.nan
+    sma20 = close.rolling(20).mean(); sma50 = close.rolling(50).mean()
+    s20 = safe_num(sma20.iloc[-1]); s20_prev = safe_num(sma20.iloc[-6])
+    s50 = safe_num(sma50.iloc[-1])
+    delta = close.diff(); gains = delta.clip(lower=0).rolling(14).mean(); losses = (-delta.clip(upper=0)).rolling(14).mean()
+    rs = gains / losses.replace(0, np.nan)
+    rsi = 100 - (100 / (1 + rs))
+    # Correct edge handling for zero-loss / flat series.
+    rsi = rsi.where(losses.ne(0), 100.0)
+    rsi = rsi.where(~(gains.eq(0) & losses.eq(0)), 50.0)
+    rsi_now = safe_num(rsi.iloc[-1]); rsi_5ago = safe_num(rsi.iloc[-6]) if len(rsi) >= 6 else None
+    rsi_delta = (rsi_now-rsi_5ago) if rsi_now is not None and rsi_5ago is not None else 0
+    vol_ratio = None
     if "Volume" in h.columns:
-        vols = pd.to_numeric(h["Volume"], errors="coerce").dropna()
+        vols = pd.to_numeric(h["Volume"], errors="coerce").reindex(close.index).dropna()
         if len(vols) >= 21 and safe_num(vols.iloc[-21:-1].mean()) not in (None, 0):
-            volume_ratio = float(vols.iloc[-1] / vols.iloc[-21:-1].mean())
-    breakout = False
-    if len(close) >= 61:
-        breakout = bool(last > float(close.iloc[-61:-1].max()))
-    # Candidate rules: confirmed high-volume 60-session breakout, or strong daily gain with volume expansion.
-    breakout_candidate = breakout and volume_ratio is not None and volume_ratio >= 1.5
-    momentum_candidate = change >= 3.0 and volume_ratio is not None and volume_ratio >= 1.5
-    if not (breakout_candidate or momentum_candidate): return None
-    reason = "60-session breakout + high volume" if breakout_candidate else "Strong daily rise + high volume"
-    return {"Company": name, "Symbol": symbol.replace(".NS", ""), "Last Close (₹)": round(last, 2),
-            "1-Day Change (%)": round(change, 2), "Volume vs 20-Day Avg": round(volume_ratio, 2),
-            "Rally Signal": reason}
+            vol_ratio = float(vols.iloc[-1] / vols.iloc[-21:-1].mean())
+    breakout = bool(len(close) >= 61 and last > float(close.iloc[-61:-1].max()))
+    # Benchmark-relative strength over 20 sessions, when NIFTY data is available.
+    relative_strength = None
+    if benchmark_returns is not None:
+        relative_strength = change20 - float(benchmark_returns)
+    # MACD histogram improvement over the last five sessions.
+    ema12 = close.ewm(span=12, adjust=False).mean(); ema26 = close.ewm(span=26, adjust=False).mean()
+    macd_hist = (ema12-ema26) - (ema12-ema26).ewm(span=9, adjust=False).mean()
+    macd_now = safe_num(macd_hist.iloc[-1]); macd_5ago = safe_num(macd_hist.iloc[-6])
+    macd_improving = macd_now is not None and macd_5ago is not None and macd_now > macd_5ago
+    # Compression: recent 10-day high-low range is smaller than the prior 20-day range.
+    contraction = False
+    if "High" in h and "Low" in h and len(h) >= 31:
+        hi = pd.to_numeric(h["High"], errors="coerce"); lo = pd.to_numeric(h["Low"], errors="coerce")
+        recent_range = (hi.iloc[-10:].max()-lo.iloc[-10:].min()) / max(last, 1e-9)
+        prior_range = (hi.iloc[-30:-10].max()-lo.iloc[-30:-10].min()) / max(last, 1e-9)
+        contraction = bool(pd.notna(recent_range) and pd.notna(prior_range) and recent_range < prior_range * .8)
+    # 100-point early setup score. Unavailable inputs contribute zero, never a negative signal.
+    score = 0
+    if vol_ratio is not None:
+        score += 20 if vol_ratio >= 1.8 else 15 if vol_ratio >= 1.4 else 8 if vol_ratio >= 1.15 else 0
+    score += 15 if rsi_now is not None and 48 <= rsi_now <= 65 and rsi_delta >= 2 else 8 if rsi_now is not None and 45 <= rsi_now <= 68 and rsi_delta > 0 else 0
+    score += 15 if s20 is not None and s50 is not None and last > s20 > s50 and s20_prev is not None and s20 > s20_prev else 8 if s20 is not None and last > s20 and s20_prev is not None and s20 > s20_prev else 0
+    if relative_strength is not None: score += 15 if relative_strength >= 3 else 9 if relative_strength > 0 else 0
+    score += 10 if macd_improving else 0
+    score += 10 if contraction else 0
+    near_high = len(close) >= 20 and last >= float(close.iloc[-20:].max()) * .97
+    score += 15 if near_high and not breakout else 8 if near_high else 0
+    # Early means momentum is building before a large price extension: <=5% over 5 sessions.
+    early_eligible = (score >= 50 and pd.notna(change5) and -2.0 <= change5 <= 5.0
+                      and pd.notna(change20) and change20 <= 10.0 and not breakout)
+    confirmed = (breakout and vol_ratio is not None and vol_ratio >= 1.5) or (change1 >= 3.0 and vol_ratio is not None and vol_ratio >= 1.5)
+    if not early_eligible and not confirmed: return None
+    if score >= 80: score_label = "Very Strong"
+    elif score >= 65: score_label = "Strong"
+    elif score >= 50: score_label = "Watchlist"
+    else: score_label = "Not shortlisted"
+    return {"Company": name, "Symbol": symbol.replace(".NS", ""), "Last Close (₹)": round(last,2),
+            "1-Day Change (%)": round(change1,2), "5-Day Change (%)": round(float(change5),2),
+            "20-Day Change (%)": round(float(change20),2), "60-Day Change (%)": round(float(change60),2) if pd.notna(change60) else None,
+            "RSI (14)": round(rsi_now,1) if rsi_now is not None else None,
+            "Volume vs 20-Day Avg": round(vol_ratio,2) if vol_ratio is not None else None,
+            "Early Rally Score": int(score), "Score Status": score_label,
+            "Early Candidate": bool(early_eligible), "Confirmed Rally": bool(confirmed),
+            "NIFTY Relative Strength (20D, pp)": round(relative_strength,2) if relative_strength is not None else None,
+            "Rally Signal": "Confirmed breakout / momentum" if confirmed else "Early accumulation / momentum"}
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def scan_all_indian_stocks():
-    """Batch-scan all NSE EQ symbols; cached for 30 minutes to limit provider load."""
+    """Scan NSE EQ stocks and split pre-breakout early setups from confirmed rallies."""
     directory = load_nse_equity_directory()
     symbols = [ticker for _, ticker in directory]
     names = {ticker: name for name, ticker in directory}
-    hits = []
-    scanned = 0
-    errors = []
-    # Yahoo Finance has practical request-size limits; scan in manageable batches.
-    for start in range(0, len(symbols), 80):
-        batch = symbols[start:start+80]
+    hits, scanned, errors = [], 0, []
+    benchmark_returns = None
+    try:
+        benchmark = yf.download("^NSEI", period="8mo", interval="1d", auto_adjust=False, progress=False, threads=False, timeout=25)
+        if benchmark is not None and not benchmark.empty and "Close" in benchmark:
+            bc = pd.to_numeric(benchmark["Close"], errors="coerce").dropna()
+            if len(bc) >= 21: benchmark_returns = float((bc.iloc[-1]/bc.iloc[-21]-1)*100)
+    except Exception:
+        benchmark_returns = None
+    for start in range(0, len(symbols), 60):
+        batch = symbols[start:start+60]
         try:
-            data = yf.download(batch, period="4mo", interval="1d", group_by="ticker",
-                               auto_adjust=False, progress=False, threads=True, timeout=25)
-            if data is None or data.empty: continue
+            data = yf.download(batch, period="8mo", interval="1d", group_by="ticker", auto_adjust=False,
+                               progress=False, threads=True, timeout=30)
+            if data is None or data.empty:
+                errors.append(f"Empty response for batch {start//60+1}"); continue
             if isinstance(data.columns, pd.MultiIndex):
                 top = set(data.columns.get_level_values(0))
                 for ticker in batch:
                     if ticker not in top: continue
                     hist = data[ticker].copy()
-                    row = _rally_scan_metrics(hist, ticker, names.get(ticker, ticker))
+                    row = _rally_scan_metrics(hist, ticker, names.get(ticker, ticker), benchmark_returns)
                     if row: hits.append(row)
                     scanned += 1
             else:
                 ticker = batch[0]
-                row = _rally_scan_metrics(data.copy(), ticker, names.get(ticker, ticker))
+                row = _rally_scan_metrics(data.copy(), ticker, names.get(ticker, ticker), benchmark_returns)
                 if row: hits.append(row)
                 scanned += 1
         except Exception as exc:
             errors.append(str(exc)[:180])
     result = pd.DataFrame(hits)
     if not result.empty:
-        result = result.sort_values(["Rally Signal", "1-Day Change (%)", "Volume vs 20-Day Avg"], ascending=[True, False, False])
-    return {"results": result, "total_symbols": len(symbols), "scanned": scanned, "errors": errors,
-            "source": "NSE listed EQ securities + Yahoo Finance daily OHLCV"}
+        result = result.sort_values(["Early Rally Score", "5-Day Change (%)"], ascending=[False, True])
+    early = result[result["Early Candidate"]].copy() if not result.empty else pd.DataFrame()
+    confirmed = result[result["Confirmed Rally"]].copy() if not result.empty else pd.DataFrame()
+    return {"results": result, "early": early, "confirmed": confirmed, "total_symbols": len(symbols),
+            "scanned": scanned, "errors": errors, "benchmark_available": benchmark_returns is not None,
+            "source": "NSE listed EQ securities + Yahoo Finance daily OHLCV; NIFTY relative strength where available"}
 
 
 CRYPTO_DIRECTORY = [
@@ -856,43 +913,50 @@ def analyse_crypto_inr(usd_pair):
 
 overview_tab, stocks_tab, etfs_tab, crypto_tab = st.tabs(["Overview", "Stocks", "ETFs", "Crypto"])
 with overview_tab:
-    st.markdown("## 🚀 Automatic Indian Stock Rally Detection")
-    st.caption("यह सिस्टम NSE की पूरी उपलब्ध EQ सूची के शेयरों को अपने आप scan करता है। आपको हर stock का नाम अलग से type नहीं करना पड़ेगा।")
-    st.markdown("<div class='section-card'><b>Scan universe:</b> NSE-listed EQ series stocks · <b>Detection:</b> 60-session breakout with 1.5× volume, or 3%+ daily rise with 1.5× volume · <b>Refresh:</b> cached for 30 minutes</div>", unsafe_allow_html=True)
-    scan_col, info_col = st.columns([1, 2])
-    with scan_col:
-        run_auto_scan = st.button("🔎 Scan all Indian stocks", type="primary", use_container_width=True, key="run_auto_india_rally_v23")
-    with info_col:
-        st.caption("First scan may take several minutes. Later views use the 30-minute cache. Use the button to request a fresh scan after clearing the cache only if needed.")
+    st.markdown("## 🚀 Indian Market – Early Rally Scanner")
+    st.caption("V25 scans NSE EQ-listed stocks for early momentum before a large price extension, and separately lists confirmed rallies.")
+    st.markdown("<div class='section-card'><b>Early detection preference:</b> 3–5% initial move · <b>Horizon:</b> Short term (1–4 weeks) + Medium term (1–3 months) · <b>Universe:</b> NSE EQ stocks · <b>Refresh:</b> 30-minute cache</div>", unsafe_allow_html=True)
+    st.markdown("**Early Rally logic:** 100-point setup score using volume expansion, rising RSI, moving-average structure, NIFTY-relative strength, improving MACD, volatility contraction and proximity to a breakout. Early candidates must not already be extended (5-day gain no more than 5%, 20-day gain no more than 10%, and no confirmed 60-day breakout).")
+    run_auto_scan = st.button("🔎 Scan all Indian stocks", type="primary", use_container_width=True, key="run_auto_india_rally_v25")
     if run_auto_scan:
-        scan_all_indian_stocks.clear()
-        load_nse_equity_directory.clear()
-        st.session_state["auto_rally_scan_requested_v23"] = True
-    if st.session_state.get("auto_rally_scan_requested_v23", False):
-        with st.spinner("NSE stock list load ho rahi hai aur Indian stocks batch-wise scan ho rahe hain. Ismein kuch minutes lag sakte hain..."):
+        scan_all_indian_stocks.clear(); load_nse_equity_directory.clear()
+        st.session_state["auto_rally_scan_requested_v25"] = True
+    if st.session_state.get("auto_rally_scan_requested_v25", False):
+        with st.spinner("NSE EQ list load ho rahi hai; stocks ko batches mein early aur confirmed rally signals ke liye scan kiya ja raha hai..."):
             try:
                 scan = scan_all_indian_stocks()
-                results = scan["results"]
-                m1, m2, m3 = st.columns(3)
-                m1.metric("NSE EQ stocks in directory", f"{scan['total_symbols']:,}")
-                m2.metric("Stocks checked", f"{scan['scanned']:,}")
-                m3.metric("Rally candidates", f"{len(results):,}")
-                st.caption(f"Data source: {scan['source']} · Results are based on latest available daily data, which may be delayed.")
-                if not results.empty:
-                    st.success(f"{len(results)} Indian stocks matched the rally screening rules.")
-                    st.dataframe(results, use_container_width=True, hide_index=True)
-                    csv = results.to_csv(index=False).encode("utf-8")
-                    st.download_button("Download rally candidates (CSV)", csv, "indian_stock_rally_candidates.csv", "text/csv", key="download_rally_v23")
-                else:
-                    st.info("No stocks currently match the selected rally screening rules. This does not mean no stock is rising; the rules require price/volume confirmation.")
+                early, confirmed = scan["early"], scan["confirmed"]
+                a,b,c,d = st.columns(4)
+                a.metric("NSE EQ stocks", f"{scan['total_symbols']:,}")
+                b.metric("Stocks checked", f"{scan['scanned']:,}")
+                c.metric("Early candidates", f"{len(early):,}")
+                d.metric("Confirmed rallies", f"{len(confirmed):,}")
+                st.caption(f"Source: {scan['source']} · NIFTY relative strength: {'available' if scan['benchmark_available'] else 'unavailable; score omits this component'} · Latest available daily data may be delayed.")
+                early_cols = ["Company", "Symbol", "Last Close (₹)", "Early Rally Score", "Score Status", "1-Day Change (%)", "5-Day Change (%)", "20-Day Change (%)", "RSI (14)", "Volume vs 20-Day Avg", "NIFTY Relative Strength (20D, pp)"]
+                confirmed_cols = ["Company", "Symbol", "Last Close (₹)", "Rally Signal", "1-Day Change (%)", "5-Day Change (%)", "20-Day Change (%)", "Volume vs 20-Day Avg", "Early Rally Score"]
+                early_tab, confirmed_tab = st.tabs([f"🌱 Early Rally Candidates ({len(early)})", f"🚀 Confirmed Rally ({len(confirmed)})"])
+                with early_tab:
+                    if not early.empty:
+                        st.success("Potential early setups found. These are screening candidates, not confirmed future winners.")
+                        st.dataframe(early[[c for c in early_cols if c in early.columns]], use_container_width=True, hide_index=True)
+                        st.download_button("Download early candidates (CSV)", early.to_csv(index=False).encode("utf-8"), "indian_early_rally_candidates.csv", "text/csv", key="download_early_rally_v25")
+                    else:
+                        st.info("No stocks currently meet the early-setup rules. Do not lower thresholds automatically; check again after the next market session.")
+                with confirmed_tab:
+                    if not confirmed.empty:
+                        st.warning("These stocks have stronger confirmation and may already have moved. They are separated from early candidates.")
+                        st.dataframe(confirmed[[c for c in confirmed_cols if c in confirmed.columns]], use_container_width=True, hide_index=True)
+                        st.download_button("Download confirmed rallies (CSV)", confirmed.to_csv(index=False).encode("utf-8"), "indian_confirmed_rallies.csv", "text/csv", key="download_confirmed_rally_v25")
+                    else:
+                        st.info("No confirmed rally signals in the current scan.")
                 if scan["errors"]:
-                    st.warning(f"Some data batches could not be retrieved ({len(scan['errors'])} batch errors). Therefore, the scan may be incomplete. Yahoo Finance rate limits or missing symbols can affect coverage.")
+                    st.warning(f"{len(scan['errors'])} data batch(es) could not be retrieved. Coverage may be incomplete because of Yahoo Finance rate limits or missing symbols.")
             except Exception as exc:
                 st.error(f"Automatic Indian stock scan could not be completed: {exc}")
-                st.info("NSE list access or Yahoo Finance data may be temporarily unavailable. Please retry later.")
+                st.info("NSE directory access or Yahoo Finance data may be temporarily unavailable. Please retry later.")
     else:
-        st.markdown("<div class='section-card'><b>Ready to scan the Indian market</b><p>Press <b>Scan all Indian stocks</b> to automatically screen the NSE EQ universe. Matching stocks will appear together with price change and volume confirmation. No one-by-one stock entry is required.</p></div>", unsafe_allow_html=True)
-    st.caption("Important: This is a technical screening tool, not a prediction. The scan uses NSE EQ-listed shares, not every BSE-only security. Yahoo Finance may omit or delay some symbols; any batch errors are reported. Fundamental growth, earnings surprise, order book, FII/DII and sector-flow checks are not part of this broad-market batch scan because those fields are not consistently available for every listed company.")
+        st.markdown("<div class='section-card'><b>Ready to scan the Indian market</b><p>Press <b>Scan all Indian stocks</b> once. The scanner will separate pre-breakout early setups from confirmed rallies and show both short-term and medium-term momentum fields.</p></div>", unsafe_allow_html=True)
+    st.caption("Methodology limits: This is a technical screening model, not a prediction or buy/sell recommendation. Early scores are heuristic and require historical backtesting before they can be interpreted as probabilities. NSE EQ stocks only; BSE-only listings are excluded. Delivery-volume data, verified FII/DII flows and complete sector-level money flow are not consistently available from the current provider and are not scored. Yahoo Finance can delay or omit symbols; inspect batch-error warnings.")
 
 with stocks_tab:
     st.markdown("## Stock research")
