@@ -132,12 +132,13 @@ head_a, head_b = st.columns([3, 2])
 with head_a:
     st.markdown("<div style='font-size:2rem;font-weight:900;color:#073d32;letter-spacing:-.045em;line-height:1.15'>📈 AI Stock Analyst</div><div style='color:#7a8b82;font-size:.86rem;margin-top:5px'>Your personal investment research workspace</div>", unsafe_allow_html=True)
 with head_b:
-    st.markdown("<div style='text-align:right;padding-top:12px;color:#72847b;font-size:.78rem;font-weight:700;letter-spacing:.06em'>INDIA + GLOBAL MARKETS<br>STOCKS · ETFs · CRYPTO</div>", unsafe_allow_html=True)
+    st.markdown("<div style='text-align:right;padding-top:12px;color:#72847b;font-size:.78rem;font-weight:700;letter-spacing:.06em'>INDIAN MARKETS ONLY<br>STOCKS · ETFs · CRYPTO</div>", unsafe_allow_html=True)
 
 with st.sidebar:
     st.markdown("<div style='font-size:1.45rem;font-weight:850;color:#fff'>◩ Investor Desk</div><div style='font-size:.78rem;color:#b8d0c5;margin-bottom:18px'>Your market workspace</div>", unsafe_allow_html=True)
     st.header("Settings")
-    market = st.selectbox("Market", ["Auto detect", "India (NSE)", "India (BSE)", "USA"])
+    market = "India (NSE/BSE)"
+    st.markdown("**Market:** 🇮🇳 India only (NSE + BSE)")
     style = st.multiselect("Analysis horizon", ["Long-term (1–5 years)", "Swing / short-term"], default=["Long-term (1–5 years)", "Swing / short-term"])
     refresh = st.selectbox("Auto-refresh", ["Off", "1 minute", "5 minutes", "15 minutes"], index=0)
     st.caption("Refresh frequency is best-effort. Provider rate limits and exchange delays apply.")
@@ -148,25 +149,19 @@ if refresh != "Off":
     seconds = {"1 minute":60, "5 minutes":300, "15 minutes":900}[refresh]
     st.markdown(f'<meta http-equiv="refresh" content="{seconds}">', unsafe_allow_html=True)
 
-def resolve_symbol(raw, market_choice):
-    """Accept plain Indian symbols; add provider suffix internally when needed."""
-    s = raw.strip().upper()
+def resolve_symbol(raw, market_choice="India (NSE/BSE)"):
+    """Resolve only Indian NSE/BSE listings; never fall through to US tickers."""
+    s = str(raw or "").strip().upper()
     if not s: return ""
     if s.endswith((".NS", ".BO")): return s
-    if market_choice == "India (NSE)": return s + ".NS"
-    if market_choice == "India (BSE)": return s + ".BO"
-    if market_choice == "USA": return s
-    # Auto: first accept a valid unsuffixed US/provider ticker, then try NSE and BSE.
-    try:
-        h = yf.Ticker(s).history(period="5d", interval="1d")
-        if h is not None and not h.empty: return s
-    except Exception: pass
+    # Check NSE first, then BSE. A bare symbol is never interpreted as a US ticker.
     for candidate in (s + ".NS", s + ".BO"):
         try:
             h = yf.Ticker(candidate).history(period="5d", interval="1d")
             if h is not None and not h.empty: return candidate
-        except Exception: pass
-    return s
+        except Exception:
+            pass
+    return s + ".NS"  # Indian default; analysis will report unavailable data if invalid.
 
 def safe_num(x):
     try:
@@ -578,6 +573,50 @@ def scan_all_indian_stocks():
             "source": "NSE listed EQ securities + Yahoo Finance daily OHLCV; NIFTY relative strength where available"}
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def scan_all_indian_etfs():
+    """Scan NSE-listed Indian ETFs for early momentum and confirmed breakouts."""
+    directory = load_nse_etf_directory()
+    symbols = [ticker for _, ticker in directory]
+    names = {ticker: name for name, ticker in directory}
+    hits, scanned, errors = [], 0, []
+    for start in range(0, len(symbols), 40):
+        batch = symbols[start:start+40]
+        try:
+            data = yf.download(batch, period="8mo", interval="1d", group_by="ticker", auto_adjust=False,
+                               progress=False, threads=True, timeout=30)
+            if data is None or data.empty:
+                errors.append(f"Empty ETF response for batch {start//40+1}"); continue
+            if isinstance(data.columns, pd.MultiIndex):
+                top = set(data.columns.get_level_values(0))
+                for ticker in batch:
+                    if ticker not in top: continue
+                    row = _rally_scan_metrics(data[ticker].copy(), ticker, names.get(ticker, ticker), None)
+                    if row:
+                        row["Asset Type"] = "Indian ETF"
+                        row["Underlying Confirmation"] = "Review underlying index / asset separately"
+                        hits.append(row)
+                    scanned += 1
+            else:
+                ticker = batch[0]
+                row = _rally_scan_metrics(data.copy(), ticker, names.get(ticker, ticker), None)
+                if row:
+                    row["Asset Type"] = "Indian ETF"
+                    row["Underlying Confirmation"] = "Review underlying index / asset separately"
+                    hits.append(row)
+                scanned += 1
+        except Exception as exc:
+            errors.append(str(exc)[:180])
+    result = pd.DataFrame(hits)
+    if not result.empty:
+        result = result.sort_values(["Early Rally Score", "5-Day Change (%)"], ascending=[False, True])
+    early = result[result["Early Candidate"]].copy() if not result.empty else pd.DataFrame()
+    confirmed = result[result["Confirmed Rally"]].copy() if not result.empty else pd.DataFrame()
+    return {"results": result, "early": early, "confirmed": confirmed,
+            "total_symbols": len(symbols), "scanned": scanned, "errors": errors,
+            "source": "NSE official ETF trading directory + Yahoo Finance daily OHLCV"}
+
+
 CRYPTO_DIRECTORY = [
     ("Bitcoin", "BTC-USD"), ("Ethereum", "ETH-USD"), ("Solana", "SOL-USD"),
     ("XRP", "XRP-USD"), ("BNB", "BNB-USD"), ("Dogecoin", "DOGE-USD"),
@@ -616,14 +655,11 @@ def _lookup_instruments_cached(q, market_choice, asset_type="stock"):
                 found.append({"label": f"{name} · {symbol} · Crypto", "symbol": symbol,
                               "name": name, "exchange": "CRYPTO", "quote_type": "CRYPTOCURRENCY"})
     else:
-        if market_choice in ("Auto detect", "India (NSE)", "India (BSE)"):
-            for name, base in INDIAN_EQUITY_DIRECTORY:
-                if ql in name.casefold() or ql in base.casefold():
-                    suffix = ".BO" if market_choice == "India (BSE)" else ".NS"
-                    symbol = base + suffix
-                    found.append({"label": f"{name} · {symbol} · Indian Equity", "symbol": symbol,
-                                  "name": name, "exchange": "BSE" if suffix == ".BO" else "NSI",
-                                  "quote_type": "EQUITY"})
+        for name, base in INDIAN_EQUITY_DIRECTORY:
+            if ql in name.casefold() or ql in base.casefold():
+                symbol = base + ".NS"
+                found.append({"label": f"{name} · {symbol} · Indian Equity", "symbol": symbol,
+                              "name": name, "exchange": "NSI", "quote_type": "EQUITY"})
     # Yahoo search is a live provider feed, but one query can rank only a small
     # subset. For ETF searches, merge multiple India-focused live query variants.
     results = []
@@ -648,26 +684,22 @@ def _lookup_instruments_cached(q, market_choice, asset_type="stock"):
                 term in str(name).casefold() for term in ("etf", "fund", "bees"))
             if not is_etf:
                 continue
-            # India-first ETF search; keep Indian listings plus US/global ETF results.
-            if market_choice == "India (NSE)" and not symbol.endswith(".NS"):
-                continue
-            if market_choice == "India (BSE)" and not symbol.endswith(".BO"):
+            # Strict India-only ETF universe. International underlying exposure is
+            # allowed only when the ETF itself is listed on NSE/BSE.
+            if not symbol.upper().endswith((".NS", ".BO")):
                 continue
         elif asset_type == "crypto":
             if not (qt in {"CRYPTOCURRENCY", "CRYPTO"} or symbol.upper().endswith(("-USD", "-USDT", "-BTC"))):
                 continue
         else:
-            if market_choice == "India (NSE)" and not symbol.endswith(".NS"):
-                continue
-            if market_choice == "India (BSE)" and not symbol.endswith(".BO"):
-                continue
-            if market_choice == "USA" and (symbol.endswith((".NS", ".BO")) or exch in {"NSI", "BSE"}):
+            # Stocks must be Indian exchange listings; reject US/global equities.
+            if not symbol.upper().endswith((".NS", ".BO")):
                 continue
         if any(x["symbol"].casefold() == symbol.casefold() for x in found):
             continue
         found.append({"label": f"{name} · {symbol} · {qt or asset_type.upper()}", "symbol": symbol,
                       "name": str(name), "exchange": exch, "quote_type": qt or asset_type.upper()})
-    if asset_type == "stock" and market_choice == "Auto detect":
+    if asset_type == "stock":
         found.sort(key=lambda x: (
             0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1,
             0 if x["name"].casefold().startswith(ql) or x["symbol"].casefold().startswith(ql) else 1,
@@ -714,7 +746,7 @@ def analyse(symbol):
     try: info = t.get_info()
     except Exception: pass
     if hist is None or hist.empty:
-        raise ValueError("Price history unavailable. Check the ticker and market suffix (e.g. RELIANCE.NS, AAPL).")
+        raise ValueError("Price history unavailable. Check the ticker and market suffix (e.g. RELIANCE.NS, TCS.NS).")
     close = hist["Close"].dropna()
     last = safe_num(close.iloc[-1])
     prev = safe_num(close.iloc[-2]) if len(close)>1 else None
@@ -967,13 +999,53 @@ with overview_tab:
                 st.info("NSE directory access or Yahoo Finance data may be temporarily unavailable. Please retry later.")
     else:
         st.markdown("<div class='section-card'><b>Ready to scan the Indian market</b><p>Press <b>Scan all Indian stocks</b> once. The scanner will separate pre-breakout early setups from confirmed rallies and show both short-term and medium-term momentum fields.</p></div>", unsafe_allow_html=True)
-    st.caption("Methodology limits: This is a technical screening model, not a prediction or buy/sell recommendation. Early scores are heuristic and require historical backtesting before they can be interpreted as probabilities. NSE EQ stocks only; BSE-only listings are excluded. Delivery-volume data, verified FII/DII flows and complete sector-level money flow are not consistently available from the current provider and are not scored. Yahoo Finance can delay or omit symbols; inspect batch-error warnings.")
+    st.caption("Methodology limits: This is a technical screening model, not a prediction or buy/sell recommendation. Early scores are heuristic and require historical backtesting before they can be interpreted as probabilities. Stock scanner currently uses NSE EQ listings; BSE-only listings are not included in the bulk scan. Delivery-volume data, verified FII/DII flows and complete sector-level money flow are not consistently available from the current provider and are not scored. Yahoo Finance can delay or omit symbols; inspect batch-error warnings.")
+
+    st.markdown("---")
+    st.markdown("## 🇮🇳 Indian ETF Early Momentum & Rally Scanner")
+    st.caption("Separate ETF scanner for NSE-listed Indian ETFs. It uses ETF price/volume momentum; check the underlying index or asset before acting. Gold and Silver ETFs should not be compared directly with equity-index ETFs.")
+    run_etf_scan = st.button("🔎 Scan all Indian ETFs", type="primary", use_container_width=True, key="run_auto_india_etf_rally_v27")
+    if run_etf_scan:
+        scan_all_indian_etfs.clear(); load_nse_etf_directory.clear()
+        st.session_state["auto_etf_rally_scan_requested_v27"] = True
+    if st.session_state.get("auto_etf_rally_scan_requested_v27", False):
+        with st.spinner("NSE ETF directory loading; scanning available ETF price and volume history..."):
+            try:
+                etf_scan = scan_all_indian_etfs()
+                eearly, econfirmed = etf_scan["early"], etf_scan["confirmed"]
+                x1,x2,x3,x4 = st.columns(4)
+                x1.metric("NSE ETFs", f"{etf_scan['total_symbols']:,}")
+                x2.metric("ETFs checked", f"{etf_scan['scanned']:,}")
+                x3.metric("Early candidates", f"{len(eearly):,}")
+                x4.metric("Confirmed rallies", f"{len(econfirmed):,}")
+                st.caption(f"Source: {etf_scan['source']} · Daily data may be delayed. Underlying-index confirmation is not automatically verified in this version.")
+                et1, et2 = st.tabs([f"🌱 Early ETF Candidates ({len(eearly)})", f"🚀 Confirmed ETF Rally ({len(econfirmed)})"])
+                show_cols = ["Company", "Symbol", "Last Close (₹)", "Early Rally Score", "Score Status", "1-Day Change (%)", "5-Day Change (%)", "20-Day Change (%)", "RSI (14)", "Volume vs 20-Day Avg", "Technical Trend"]
+                with et1:
+                    if not eearly.empty:
+                        st.dataframe(eearly[[c for c in show_cols if c in eearly.columns]], use_container_width=True, hide_index=True)
+                        st.download_button("Download early ETF candidates (CSV)", eearly.to_csv(index=False).encode("utf-8"), "indian_early_etf_candidates.csv", "text/csv", key="download_early_etf_v27")
+                    else:
+                        st.info("No Indian ETFs currently meet the early momentum rules.")
+                with et2:
+                    if not econfirmed.empty:
+                        st.dataframe(econfirmed[[c for c in show_cols if c in econfirmed.columns]], use_container_width=True, hide_index=True)
+                        st.download_button("Download confirmed ETF rallies (CSV)", econfirmed.to_csv(index=False).encode("utf-8"), "indian_confirmed_etf_rallies.csv", "text/csv", key="download_confirmed_etf_v27")
+                    else:
+                        st.info("No confirmed ETF breakouts found in the available data.")
+                if etf_scan["errors"]:
+                    st.warning(f"{len(etf_scan['errors'])} ETF data batch(es) could not be retrieved; coverage may be incomplete.")
+            except Exception as exc:
+                st.error(f"Indian ETF scan could not be completed: {exc}")
+                st.info("NSE ETF directory or Yahoo Finance data may be temporarily unavailable. Please retry later.")
+    else:
+        st.markdown("<div class='section-card'><b>Ready to scan Indian ETFs</b><p>Scan the NSE ETF directory for pre-breakout early setups and confirmed technical breakouts.</p></div>", unsafe_allow_html=True)
 
 with stocks_tab:
     st.markdown("## Stock research")
-    st.caption("India-first live suggestions for company names and tickers.")
+    st.caption("Indian NSE/BSE-listed companies only. US/global stocks are excluded from search and analysis.")
     selected_instrument = render_live_search(
-        "Find a company or ticker", "Type a name or ticker: Reliance, BEL, TCS, AAPL…",
+        "Find a company or ticker", "Type an Indian company name or ticker: Reliance, BEL, TCS…",
         "stocks_v13", "stock")
     selected_symbol = selected_instrument["symbol"] if selected_instrument else ""
     if selected_instrument:
@@ -1076,8 +1148,8 @@ with stocks_tab:
                         if r is not None and str(r).strip().lower() not in {"none", "nan", "", "null"}: st.warning(str(r))
                 st.caption("Catalysts above are generated from available financial and price metrics. They are not proof of future performance. A SELL / REDUCE label is a risk-screening flag, not an instruction to place an order; review position size, taxes, costs and your investment plan.")
 
-                st.markdown("### 📰 Verified news, company announcements & regulatory filings")
-                st.caption("Official filings are sourced from SEC EDGAR where available. India exchange links open official NSE/BSE announcement portals. Third-party headlines are clearly separated and are not treated as official disclosures.")
+                st.markdown("### 📰 Indian company announcements & market news")
+                st.caption("India exchange links open official NSE/BSE announcement portals. Third-party headlines are clearly separated and are not treated as official disclosures.")
                 news_items = fetch_market_news(symbol)
                 if news_items:
                     st.markdown("**Recent market news (third-party publishers)**")
@@ -1090,24 +1162,12 @@ with stocks_tab:
                 else:
                     st.info("No third-party headlines were returned by the provider for this ticker.")
 
-                if not symbol.endswith((".NS", ".BO")):
-                    filings, filing_error = fetch_sec_filings(symbol)
-                    st.markdown("**Official US regulatory filings — SEC EDGAR**")
-                    if not configured_sec_user_agent():
-                        st.caption("Admin setup needed: set SEC_USER_AGENT to an app identifier plus a real contact email in Streamlit Secrets.")
-                    if filings:
-                        st.dataframe(pd.DataFrame(filings), use_container_width=True, hide_index=True, column_config={"Document": st.column_config.LinkColumn("Official SEC document")})
-                    else:
-                        st.info(filing_error or "No supported recent SEC filing was found for this ticker.")
-                else:
-                    st.markdown("**Official India company announcements / exchange disclosures**")
-                    st.write("Use the official exchange portals to search the company name or symbol. The MVP links to the official portals rather than scraping exchange data that may be blocked or incomplete.")
-
+                st.markdown("**Official India company announcements / exchange disclosures**")
+                st.write("Use the official NSE/BSE portals to search the company name or symbol. The app is configured for Indian-listed stocks only.")
                 official_links = official_announcement_links(symbol)
-                l1, l2, l3 = st.columns(3)
+                l1, l2 = st.columns(2)
                 l1.markdown(f"[NSE announcements]({official_links['NSE corporate announcements']})")
                 l2.markdown(f"[BSE announcements]({official_links['BSE corporate announcements']})")
-                l3.markdown(f"[SEC EDGAR search]({official_links['US SEC EDGAR company search']})")
                 st.warning("Important: headline labels are a simple keyword screen, not verified sentiment or proof of impact. Always open the original source and check publication date, issuer identity, context and whether the disclosure is material. Third-party news may be inaccurate or duplicated.")
 
                 st.markdown("### Scenario analysis")
@@ -1115,7 +1175,7 @@ with stocks_tab:
                 st.caption("ETF note: many equity-fund fundamentals (ROE, debt/equity, P/E) are not meaningful at fund level. ETF-specific holdings, expense ratio and tracking error are not yet included in this MVP.")
             except Exception as e:
                 st.error(str(e))
-                st.info("Try a valid symbol. India examples: RELIANCE, TCS, NIFTYBEES (no .NS needed). US examples: AAPL, MSFT, SPY, QQQ.")
+                st.info("Try a valid Indian NSE/BSE symbol. Examples: RELIANCE, TCS, BEL, NIFTYBEES (no .NS needed). US stocks are not supported.")
     elif go:
         st.warning("Please enter a ticker symbol.")
 
