@@ -749,6 +749,12 @@ def analyse(symbol):
     dividend_rate = safe_num(info.get("dividendRate"))
     dividend_yield = dividend_rate / last if dividend_rate is not None and last else None  # fraction of price
     target = safe_num(info.get("targetMeanPrice"))
+    if target is None and not is_crypto:
+        # Second source: Yahoo's separate analyst price-target data.
+        try:
+            target = safe_num((t.analyst_price_targets or {}).get("mean"))
+        except Exception:
+            pass
     upside = (target/last-1) if target and last else None
 
     # Explainable 0–100 score. Each available category is normalized to 0–100,
