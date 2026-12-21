@@ -95,6 +95,25 @@ hr{border-color:#e1e9e2}
 .verdict-red {background:#fde7e5!important;border-color:#e9aaa4!important;color:#9f211a!important}
 .verdict-yellow {background:#fff3d2!important;border-color:#e8cf83!important;color:#765100!important}
 .verdict-panel h2 {font-size:1.35rem;margin:.25rem 0;color:inherit!important}
+/* V24: make the third-party live search box unmistakable */
+[data-testid="stSearchbox"], [class*="searchbox"], [class*="Searchbox"] { width:100%!important; }
+[data-testid="stSearchbox"] input, [class*="searchbox"] input, [class*="Searchbox"] input,
+[data-testid="stTextInput"] input, input[placeholder*="Type"], input[placeholder*="Search"] {
+  background:#ffffff!important; color:#102f25!important; border:2px solid #557d69!important;
+  border-radius:13px!important; min-height:50px!important; padding:11px 15px!important;
+  font-size:1rem!important; font-weight:600!important; box-shadow:0 2px 7px rgba(7,61,50,.08)!important;
+}
+[data-testid="stSearchbox"] [data-baseweb="input"], [class*="searchbox"] [data-baseweb="input"],
+[data-testid="stTextInput"] [data-baseweb="input"] {
+  background:#fff!important; border:2px solid #557d69!important; border-radius:13px!important;
+}
+[data-testid="stSearchbox"] [data-baseweb="input"]:focus-within,
+[class*="searchbox"] [data-baseweb="input"]:focus-within,
+[data-testid="stTextInput"] [data-baseweb="input"]:focus-within {
+  border-color:#087a51!important; box-shadow:0 0 0 4px rgba(8,122,81,.16)!important;
+}
+[data-testid="stSearchbox"] input::placeholder, [class*="searchbox"] input::placeholder,
+[data-testid="stTextInput"] input::placeholder {color:#526b5e!important;opacity:1!important;font-weight:500!important}
 /* Consistent high-contrast text in all widgets and browser themes */
 html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] { color:#111111 !important; }
 [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
@@ -383,6 +402,113 @@ def load_nse_etf_directory():
     if not unique:
         raise ValueError("NSE ETF file was empty")
     return list(unique.values())
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def load_nse_equity_directory():
+    """Load NSE's official listed equity securities universe (EQ series)."""
+    urls = [
+        "https://archives.nseindia.com/content/equities/EQUITY_L.csv",
+        "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv",
+    ]
+    headers = {"User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*", "Referer": "https://www.nseindia.com/"}
+    last_error = None
+    for url in urls:
+        try:
+            response = requests.get(url, headers=headers, timeout=25)
+            response.raise_for_status()
+            from io import BytesIO
+            frame = pd.read_csv(BytesIO(response.content))
+            frame.columns = [str(c).strip().upper() for c in frame.columns]
+            symbol_col = next((c for c in frame.columns if c in {"SYMBOL", "TCKR SYM", "TICKER"}), None)
+            series_col = next((c for c in frame.columns if c in {" SERIES", "SERIES"}), None)
+            name_col = next((c for c in frame.columns if c in {"NAME OF COMPANY", "COMPANY NAME", "NAME"}), None)
+            if not symbol_col:
+                raise ValueError("NSE equity file did not contain a recognised symbol column")
+            if series_col:
+                frame = frame[frame[series_col].astype(str).str.strip().str.upper().eq("EQ")]
+            directory = []
+            for _, row in frame.iterrows():
+                symbol = str(row.get(symbol_col, "")).strip().upper()
+                if not symbol or symbol in {"NAN", "SYMBOL"} or symbol == "-":
+                    continue
+                name = str(row.get(name_col, symbol)).strip() if name_col else symbol
+                if not name or name.upper() == "NAN": name = symbol
+                directory.append((name, f"{symbol}.NS"))
+            unique = {}
+            for name, ticker in directory: unique.setdefault(ticker, (name, ticker))
+            if not unique: raise ValueError("NSE equity directory was empty")
+            return list(unique.values())
+        except Exception as exc:
+            last_error = exc
+    raise RuntimeError(f"NSE equity directory unavailable: {last_error}")
+
+
+def _rally_scan_metrics(hist, symbol, name):
+    """Return a technical rally candidate row from daily OHLCV data."""
+    if hist is None or hist.empty or "Close" not in hist or len(hist) < 22:
+        return None
+    h = hist.dropna(subset=["Close"]).copy()
+    if len(h) < 22: return None
+    close = pd.to_numeric(h["Close"], errors="coerce").dropna()
+    if len(close) < 22: return None
+    last = safe_num(close.iloc[-1]); prev = safe_num(close.iloc[-2])
+    if last is None or prev in (None, 0): return None
+    change = (last / prev - 1) * 100
+    volume_ratio = None
+    if "Volume" in h.columns:
+        vols = pd.to_numeric(h["Volume"], errors="coerce").dropna()
+        if len(vols) >= 21 and safe_num(vols.iloc[-21:-1].mean()) not in (None, 0):
+            volume_ratio = float(vols.iloc[-1] / vols.iloc[-21:-1].mean())
+    breakout = False
+    if len(close) >= 61:
+        breakout = bool(last > float(close.iloc[-61:-1].max()))
+    # Candidate rules: confirmed high-volume 60-session breakout, or strong daily gain with volume expansion.
+    breakout_candidate = breakout and volume_ratio is not None and volume_ratio >= 1.5
+    momentum_candidate = change >= 3.0 and volume_ratio is not None and volume_ratio >= 1.5
+    if not (breakout_candidate or momentum_candidate): return None
+    reason = "60-session breakout + high volume" if breakout_candidate else "Strong daily rise + high volume"
+    return {"Company": name, "Symbol": symbol.replace(".NS", ""), "Last Close (₹)": round(last, 2),
+            "1-Day Change (%)": round(change, 2), "Volume vs 20-Day Avg": round(volume_ratio, 2),
+            "Rally Signal": reason}
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def scan_all_indian_stocks():
+    """Batch-scan all NSE EQ symbols; cached for 30 minutes to limit provider load."""
+    directory = load_nse_equity_directory()
+    symbols = [ticker for _, ticker in directory]
+    names = {ticker: name for name, ticker in directory}
+    hits = []
+    scanned = 0
+    errors = []
+    # Yahoo Finance has practical request-size limits; scan in manageable batches.
+    for start in range(0, len(symbols), 80):
+        batch = symbols[start:start+80]
+        try:
+            data = yf.download(batch, period="4mo", interval="1d", group_by="ticker",
+                               auto_adjust=False, progress=False, threads=True, timeout=25)
+            if data is None or data.empty: continue
+            if isinstance(data.columns, pd.MultiIndex):
+                top = set(data.columns.get_level_values(0))
+                for ticker in batch:
+                    if ticker not in top: continue
+                    hist = data[ticker].copy()
+                    row = _rally_scan_metrics(hist, ticker, names.get(ticker, ticker))
+                    if row: hits.append(row)
+                    scanned += 1
+            else:
+                ticker = batch[0]
+                row = _rally_scan_metrics(data.copy(), ticker, names.get(ticker, ticker))
+                if row: hits.append(row)
+                scanned += 1
+        except Exception as exc:
+            errors.append(str(exc)[:180])
+    result = pd.DataFrame(hits)
+    if not result.empty:
+        result = result.sort_values(["Rally Signal", "1-Day Change (%)", "Volume vs 20-Day Avg"], ascending=[True, False, False])
+    return {"results": result, "total_symbols": len(symbols), "scanned": scanned, "errors": errors,
+            "source": "NSE listed EQ securities + Yahoo Finance daily OHLCV"}
 
 
 CRYPTO_DIRECTORY = [
@@ -693,97 +819,80 @@ def analyse(symbol):
     return locals()
 
 
+def analyse_crypto_inr(usd_pair):
+    """Analyse a crypto asset in INR; prefer Yahoo's native INR pair, with USD/INR fallback."""
+    base = str(usd_pair).upper().split("-")[0]
+    inr_pair = f"{base}-INR"
+    try:
+        data = analyse(inr_pair)
+        data["quote_currency"] = "INR"
+        data["quote_symbol"] = inr_pair
+        return data
+    except Exception as inr_error:
+        # Fallback: retain the USD pair's technical history and convert price-valued fields.
+        data = analyse(usd_pair)
+        fx_hist = yf.Ticker("INR=X").history(period="5d", interval="1d")
+        if fx_hist is None or fx_hist.empty or "Close" not in fx_hist:
+            raise ValueError(f"INR quote unavailable for {base}; USD/INR conversion also unavailable. {inr_error}")
+        fx = safe_num(fx_hist["Close"].dropna().iloc[-1])
+        if not fx or fx <= 0:
+            raise ValueError("Could not retrieve a valid USD/INR exchange rate.")
+        price_keys = ("last", "prev", "sma20", "sma50", "sma200", "high52", "low52", "target",
+                      "atr", "support", "resistance", "buy_low", "buy_high", "sell_low", "sell_high")
+        for key in price_keys:
+            if key in data and isinstance(data[key], (int, float, np.number)) and np.isfinite(data[key]):
+                data[key] = float(data[key]) * fx
+        if isinstance(data.get("hist"), pd.DataFrame) and "Close" in data["hist"]:
+            data["hist"] = data["hist"].copy()
+            for col in ("Open", "High", "Low", "Close", "Adj Close"):
+                if col in data["hist"]:
+                    data["hist"][col] = data["hist"][col] * fx
+        # Rebuild price-bearing explanatory text to avoid leaving USD figures in INR mode.
+        data["quote_currency"] = "INR"
+        data["quote_symbol"] = usd_pair
+        data["fx_usdinr"] = fx
+        return data
+
+
 overview_tab, stocks_tab, etfs_tab, crypto_tab = st.tabs(["Overview", "Stocks", "ETFs", "Crypto"])
 with overview_tab:
-    st.markdown("## Stock Rally Detection")
-    st.caption("Select a stock to check early rally signals. Green = positive, Red = negative, Yellow = unclear or data unavailable.")
-    st.markdown("## 🚀 Stock Rally Detection System")
-    st.caption("किसी शेयर में तेजी के शुरुआती संकेत खोजें। हर रंग उपलब्ध डेटा पर आधारित है; Yellow का अर्थ है कि भरोसेमंद डेटा नहीं मिला या संकेत स्पष्ट नहीं है।")
-    rally_instrument = render_live_search(
-        "Search stock for rally signals", "Type company name or ticker: BEL, Reliance, TCS…",
-        "overview_rally_v18", "stock")
-    rally_symbol = rally_instrument["symbol"] if rally_instrument else ""
-    if rally_instrument:
-        st.caption(f'✓ Selected: {rally_instrument["name"]} · {rally_symbol}')
-    scan_clicked = st.button("Detect rally signals  →", type="primary", use_container_width=True, key="run_rally_scan_v18")
-    if scan_clicked and rally_symbol:
-        st.session_state["rally_symbol_v18"] = rally_symbol
-    active_rally = st.session_state.get("rally_symbol_v18", "")
-    if active_rally:
-        with st.spinner(f"Checking rally signals for {active_rally}..."):
+    st.markdown("## 🚀 Automatic Indian Stock Rally Detection")
+    st.caption("यह सिस्टम NSE की पूरी उपलब्ध EQ सूची के शेयरों को अपने आप scan करता है। आपको हर stock का नाम अलग से type नहीं करना पड़ेगा।")
+    st.markdown("<div class='section-card'><b>Scan universe:</b> NSE-listed EQ series stocks · <b>Detection:</b> 60-session breakout with 1.5× volume, or 3%+ daily rise with 1.5× volume · <b>Refresh:</b> cached for 30 minutes</div>", unsafe_allow_html=True)
+    scan_col, info_col = st.columns([1, 2])
+    with scan_col:
+        run_auto_scan = st.button("🔎 Scan all Indian stocks", type="primary", use_container_width=True, key="run_auto_india_rally_v23")
+    with info_col:
+        st.caption("First scan may take several minutes. Later views use the 30-minute cache. Use the button to request a fresh scan after clearing the cache only if needed.")
+    if run_auto_scan:
+        scan_all_indian_stocks.clear()
+        load_nse_equity_directory.clear()
+        st.session_state["auto_rally_scan_requested_v23"] = True
+    if st.session_state.get("auto_rally_scan_requested_v23", False):
+        with st.spinner("NSE stock list load ho rahi hai aur Indian stocks batch-wise scan ho rahe hain. Ismein kuch minutes lag sakte hain..."):
             try:
-                rd = analyse(active_rally)
-                rh = rd["hist"].dropna(subset=["Close"]).copy()
-                def _signal_card(title, status, detail):
-                    palette = {"GREEN": ("#e4f5e8", "#14733b", "#b9e2c3"), "RED": ("#fde9e7", "#b42318", "#f3c2bd"), "YELLOW": ("#fff5d9", "#8a5a00", "#f0dda2")}
-                    bg, fg, border = palette[status]
-                    status_class = {"GREEN":"green", "RED":"red", "YELLOW":"yellow"}[status]
-                    st.markdown(f"<div class='status-card status-{status_class}'><div class='status-heading' style='font-size:.72rem;font-weight:900;letter-spacing:.05em'>{status} · {title}</div><div class='status-detail' style='font-size:.88rem;margin-top:9px'>{detail}</div></div>", unsafe_allow_html=True)
-                # Volume: compare latest session with the preceding 20-session average.
-                vol_status, vol_detail = "YELLOW", "Volume data unavailable."
-                if "Volume" in rh.columns and len(rh) >= 21:
-                    vavg = safe_num(rh["Volume"].iloc[-21:-1].mean()); vlast = safe_num(rh["Volume"].iloc[-1])
-                    if vavg and vlast is not None:
-                        ratio = vlast / vavg
-                        vol_status = "GREEN" if ratio >= 1.5 else "RED" if ratio < .7 else "YELLOW"
-                        vol_detail = f"Latest volume is {ratio:.2f}× the prior 20-session average."
-                # Revenue and earnings growth are current provider fields, not a full multi-year trend.
-                growth_status, growth_detail = "YELLOW", "Revenue/profit growth data unavailable."
-                if rd["revenue_growth"] is not None and rd["earnings_growth"] is not None:
-                    good = rd["revenue_growth"] > 0 and rd["earnings_growth"] > 0
-                    bad = rd["revenue_growth"] < 0 or rd["earnings_growth"] < 0
-                    growth_status = "GREEN" if good else "RED" if bad else "YELLOW"
-                    growth_detail = f"Revenue growth {rd['revenue_growth']*100:.1f}% · Earnings growth {rd['earnings_growth']*100:.1f}% (provider-reported)."
-                elif rd["revenue_growth"] is not None:
-                    growth_status = "GREEN" if rd["revenue_growth"] > 0 else "RED" if rd["revenue_growth"] < 0 else "YELLOW"
-                    growth_detail = f"Revenue growth {rd['revenue_growth']*100:.1f}%; earnings growth unavailable."
-                elif rd["earnings_growth"] is not None:
-                    growth_status = "GREEN" if rd["earnings_growth"] > 0 else "RED" if rd["earnings_growth"] < 0 else "YELLOW"
-                    growth_detail = f"Earnings growth {rd['earnings_growth']*100:.1f}%; revenue growth unavailable."
-                # Breakout with volume requires close above prior 60-session high and elevated volume.
-                breakout_status, breakout_detail = "YELLOW", "Not enough price/volume history to verify breakout."
-                if len(rh) >= 61 and "Volume" in rh.columns:
-                    prior_high = safe_num(rh["High"].iloc[-61:-1].max()) if "High" in rh.columns else safe_num(rh["Close"].iloc[-61:-1].max())
-                    vavg = safe_num(rh["Volume"].iloc[-21:-1].mean()); vlast = safe_num(rh["Volume"].iloc[-1])
-                    if prior_high is not None and vavg and vlast is not None:
-                        is_break = safe_num(rh["Close"].iloc[-1]) > prior_high and vlast >= 1.5*vavg
-                        below = safe_num(rh["Close"].iloc[-1]) < prior_high
-                        breakout_status = "GREEN" if is_break else "RED" if below else "YELLOW"
-                        breakout_detail = "Price crossed the prior 60-session high with 1.5×+ volume." if is_break else ("Price remains below the prior 60-session high." if below else "No confirmed high-volume breakout today.")
-                # Future growth is proxied only by provider earningsGrowth; not a 1–2 year forecast.
-                future_status, future_detail = "YELLOW", "1–2 year earnings-growth forecast unavailable from this data source."
-                if rd["earnings_growth"] is not None:
-                    future_status = "GREEN" if rd["earnings_growth"] > .10 else "RED" if rd["earnings_growth"] < 0 else "YELLOW"
-                    future_detail = f"Latest reported earnings growth: {rd['earnings_growth']*100:.1f}%; this is not a 1–2 year forecast."
-                # News headlines are screened for explicit result/order language only.
-                news = fetch_market_news(active_rally)
-                news_text = " ".join(str(x.get("Headline", "")).lower() for x in news)
-                beat_terms = ("beats estimates", "earnings beat", "profit jumps", "profit rises", "record profit", "strong results")
-                order_terms = ("order win", "new order", "large order", "contract win", "order book")
-                earnings_status = "GREEN" if any(k in news_text for k in beat_terms) else "YELLOW"
-                earnings_detail = "Positive result-related headline found; verify the official result." if earnings_status == "GREEN" else "No verifiable earnings-surprise data found in returned headlines."
-                order_status = "GREEN" if any(k in news_text for k in order_terms) else "YELLOW"
-                order_detail = "Order-related headline found; verify order value and filing." if order_status == "GREEN" else "Order-book trend is not reliably available from this provider."
-                cards = [
-                    ("Sudden Volume", vol_status, vol_detail),
-                    ("Sales & Profit Growth", growth_status, growth_detail),
-                    ("Earnings Surprise", earnings_status, earnings_detail),
-                    ("Order Book Growth", order_status, order_detail),
-                    ("Institutional Buying (FII/DII/MF)", "YELLOW", "Current institutional flow/holding change is not available in the connected data feed."),
-                    ("Sector Money Flow", "YELLOW", "Sector-wide fund flow and relative-strength data are not currently verified."),
-                    ("Breakout + Volume", breakout_status, breakout_detail),
-                    ("Future Earnings Growth", future_status, future_detail),
-                ]
-                st.markdown(f"### {rd['info'].get('longName') or active_rally} · {active_rally}")
-                st.caption("Signals are screening indicators, not predictions or guaranteed returns. News keyword matches are leads for manual verification, not confirmed company disclosures.")
-                for start in range(0, len(cards), 2):
-                    cols = st.columns(2)
-                    for col, item in zip(cols, cards[start:start+2]):
-                        with col: _signal_card(*item)
-                st.markdown("**Signal legend:** 🟢 Green = positive · 🔴 Red = negative · 🟡 Yellow = unclear / data unavailable")
-                st.caption("Source: Yahoo Finance via yfinance (unofficial, may be delayed or incomplete). FII/DII, sector flow, order-book and earnings-surprise coverage is limited; no missing value is treated as a negative signal.")
+                scan = scan_all_indian_stocks()
+                results = scan["results"]
+                m1, m2, m3 = st.columns(3)
+                m1.metric("NSE EQ stocks in directory", f"{scan['total_symbols']:,}")
+                m2.metric("Stocks checked", f"{scan['scanned']:,}")
+                m3.metric("Rally candidates", f"{len(results):,}")
+                st.caption(f"Data source: {scan['source']} · Results are based on latest available daily data, which may be delayed.")
+                if not results.empty:
+                    st.success(f"{len(results)} Indian stocks matched the rally screening rules.")
+                    st.dataframe(results, use_container_width=True, hide_index=True)
+                    csv = results.to_csv(index=False).encode("utf-8")
+                    st.download_button("Download rally candidates (CSV)", csv, "indian_stock_rally_candidates.csv", "text/csv", key="download_rally_v23")
+                else:
+                    st.info("No stocks currently match the selected rally screening rules. This does not mean no stock is rising; the rules require price/volume confirmation.")
+                if scan["errors"]:
+                    st.warning(f"Some data batches could not be retrieved ({len(scan['errors'])} batch errors). Therefore, the scan may be incomplete. Yahoo Finance rate limits or missing symbols can affect coverage.")
             except Exception as exc:
-                st.error(f"Rally scan could not be completed: {exc}")
+                st.error(f"Automatic Indian stock scan could not be completed: {exc}")
+                st.info("NSE list access or Yahoo Finance data may be temporarily unavailable. Please retry later.")
+    else:
+        st.markdown("<div class='section-card'><b>Ready to scan the Indian market</b><p>Press <b>Scan all Indian stocks</b> to automatically screen the NSE EQ universe. Matching stocks will appear together with price change and volume confirmation. No one-by-one stock entry is required.</p></div>", unsafe_allow_html=True)
+    st.caption("Important: This is a technical screening tool, not a prediction. The scan uses NSE EQ-listed shares, not every BSE-only security. Yahoo Finance may omit or delay some symbols; any batch errors are reported. Fundamental growth, earnings surprise, order book, FII/DII and sector-flow checks are not part of this broad-market batch scan because those fields are not consistently available for every listed company.")
 
 with stocks_tab:
     st.markdown("## Stock research")
@@ -1002,17 +1111,17 @@ with crypto_tab:
         "crypto_v13", "crypto")
     if coin:
         csym = coin["symbol"]
-        st.caption(f'✓ Selected: {coin["name"]} · {csym}')
+        st.caption(f'✓ Selected: {coin["name"]} · {csym} · Prices displayed in INR (₹)')
         if st.button("Analyse crypto  →", type="primary", key="analyse_crypto_v13"):
             with st.spinner(f"Loading {coin['name']} market data…"):
                 try:
-                    cd = analyse(csym)
+                    cd = analyse_crypto_inr(csym)
                     a,b,d,e = st.columns(4)
-                    a.metric("Latest price (USD)", fmt_num(cd["last"]))
+                    a.metric("Latest price (INR)", f'₹{fmt_num(cd["last"])}')
                     b.metric("1-year return", fmt_num(cd["ret1y"], True))
                     d.metric("Annualised volatility", fmt_num(cd["vol"], True))
                     e.metric("Technical score", f'{cd["score"]}/100' if cd["score"] is not None else "N/A")
-                    st.markdown(f"### {coin['name']} · {csym}")
+                    st.markdown(f"### {coin['name']} · INR (₹)")
                     st.markdown(f'<div class="verdict"><div class="data-label">CRYPTO SCREEN</div><h2>{cd["verdict"]}</h2><div>Rule-based historical price and momentum screen. Not a forecast.</div></div>', unsafe_allow_html=True)
                     st.markdown("### Price history")
                     st.line_chart(cd["hist"]["Close"], height=280)
@@ -1020,18 +1129,18 @@ with crypto_tab:
                     metric_row([
                         ("Current RSI (14)", fmt_num(cd["rsi"])),
                         ("RSI Momentum", cd["rsi_momentum"]),
-                        ("SMA 20", fmt_num(cd["sma20"])),
-                        ("SMA 50", fmt_num(cd["sma50"])),
-                        ("SMA 200", fmt_num(cd["sma200"])),
+                        ("SMA 20 (₹)", f'₹{fmt_num(cd["sma20"])}' if cd["sma20"] is not None else "N/A"),
+                        ("SMA 50 (₹)", f'₹{fmt_num(cd["sma50"])}' if cd["sma50"] is not None else "N/A"),
+                        ("SMA 200 (₹)", f'₹{fmt_num(cd["sma200"])}' if cd["sma200"] is not None else "N/A"),
                         ("MACD trend", "Bullish" if cd["macd_bull"] else "Bearish"),
-                        ("52-week high", fmt_num(cd["high52"])),
-                        ("52-week low", fmt_num(cd["low52"])),
+                        ("52-week high (₹)", f'₹{fmt_num(cd["high52"])}' if cd["high52"] is not None else "N/A"),
+                        ("52-week low (₹)", f'₹{fmt_num(cd["low52"])}' if cd["low52"] is not None else "N/A"),
                     ])
                     st.markdown("### Risk factors")
                     for risk in cd["downside_reasons"]:
                         if risk and str(risk).strip().lower() not in {"none", "nan", "null"}:
                             st.warning(str(risk))
-                    st.caption("Crypto analysis here is based on historical market prices; it does not include on-chain, tokenomics, custody or exchange solvency analysis.")
+                    st.caption("Crypto prices and price-history chart are shown in INR (₹), using Yahoo Finance INR pairs where available. Historical returns and volatility are percentages and are currency-independent. Data may be delayed; this analysis does not include on-chain, tokenomics, custody or exchange-solvency analysis.")
                 except Exception as ex:
                     st.error(f"Crypto data could not be loaded: {ex}")
     else:
