@@ -457,9 +457,9 @@ def _rally_scan_metrics(hist, symbol, name, benchmark_returns=None):
     change5 = (last / close.iloc[-6] - 1) * 100 if len(close) >= 6 and close.iloc[-6] else np.nan
     change20 = (last / close.iloc[-21] - 1) * 100 if len(close) >= 21 and close.iloc[-21] else np.nan
     change60 = (last / close.iloc[-61] - 1) * 100 if len(close) >= 61 and close.iloc[-61] else np.nan
-    sma20 = close.rolling(20).mean(); sma50 = close.rolling(50).mean()
+    sma20 = close.rolling(20).mean(); sma50 = close.rolling(50).mean(); sma200 = close.rolling(200).mean()
     s20 = safe_num(sma20.iloc[-1]); s20_prev = safe_num(sma20.iloc[-6])
-    s50 = safe_num(sma50.iloc[-1])
+    s50 = safe_num(sma50.iloc[-1]); s200 = safe_num(sma200.iloc[-1])
     delta = close.diff(); gains = delta.clip(lower=0).rolling(14).mean(); losses = (-delta.clip(upper=0)).rolling(14).mean()
     rs = gains / losses.replace(0, np.nan)
     rsi = 100 - (100 / (1 + rs))
@@ -483,6 +483,11 @@ def _rally_scan_metrics(hist, symbol, name, benchmark_returns=None):
     macd_hist = (ema12-ema26) - (ema12-ema26).ewm(span=9, adjust=False).mean()
     macd_now = safe_num(macd_hist.iloc[-1]); macd_5ago = safe_num(macd_hist.iloc[-6])
     macd_improving = macd_now is not None and macd_5ago is not None and macd_now > macd_5ago
+    macd_bullish = macd_now is not None and macd_now > 0
+    # Keep scanner confirmation aligned with the individual analysis technical trend.
+    technical_trend_confirmed = (s50 is not None and last > s50 and macd_bullish
+                                 and rsi_now is not None and rsi_now >= 50)
+    technical_trend_bearish = ((s200 is not None and last < s200) and not macd_bullish)
     # Compression: recent 10-day high-low range is smaller than the prior 20-day range.
     contraction = False
     if "High" in h and "Low" in h and len(h) >= 31:
@@ -504,7 +509,11 @@ def _rally_scan_metrics(hist, symbol, name, benchmark_returns=None):
     # Early means momentum is building before a large price extension: <=5% over 5 sessions.
     early_eligible = (score >= 50 and pd.notna(change5) and -2.0 <= change5 <= 5.0
                       and pd.notna(change20) and change20 <= 10.0 and not breakout)
-    confirmed = (breakout and vol_ratio is not None and vol_ratio >= 1.5) or (change1 >= 3.0 and vol_ratio is not None and vol_ratio >= 1.5)
+    # A single-day price spike with volume is NOT a confirmed rally.
+    # Confirmation requires a genuine 60-session breakout, volume expansion,
+    # and bullish technical structure; this avoids the V25 false-positive class.
+    confirmed = bool(breakout and vol_ratio is not None and vol_ratio >= 1.5
+                     and technical_trend_confirmed and not technical_trend_bearish)
     if not early_eligible and not confirmed: return None
     if score >= 80: score_label = "Very Strong"
     elif score >= 65: score_label = "Strong"
@@ -516,9 +525,10 @@ def _rally_scan_metrics(hist, symbol, name, benchmark_returns=None):
             "RSI (14)": round(rsi_now,1) if rsi_now is not None else None,
             "Volume vs 20-Day Avg": round(vol_ratio,2) if vol_ratio is not None else None,
             "Early Rally Score": int(score), "Score Status": score_label,
+            "Technical Trend": "Bullish" if technical_trend_confirmed else "Bearish" if technical_trend_bearish else "Not confirmed",
             "Early Candidate": bool(early_eligible), "Confirmed Rally": bool(confirmed),
             "NIFTY Relative Strength (20D, pp)": round(relative_strength,2) if relative_strength is not None else None,
-            "Rally Signal": "Confirmed breakout / momentum" if confirmed else "Early accumulation / momentum"}
+            "Rally Signal": "Confirmed 60-day breakout + bullish trend" if confirmed else "Early accumulation / momentum"}
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -933,7 +943,8 @@ with overview_tab:
                 d.metric("Confirmed rallies", f"{len(confirmed):,}")
                 st.caption(f"Source: {scan['source']} · NIFTY relative strength: {'available' if scan['benchmark_available'] else 'unavailable; score omits this component'} · Latest available daily data may be delayed.")
                 early_cols = ["Company", "Symbol", "Last Close (₹)", "Early Rally Score", "Score Status", "1-Day Change (%)", "5-Day Change (%)", "20-Day Change (%)", "RSI (14)", "Volume vs 20-Day Avg", "NIFTY Relative Strength (20D, pp)"]
-                confirmed_cols = ["Company", "Symbol", "Last Close (₹)", "Rally Signal", "1-Day Change (%)", "5-Day Change (%)", "20-Day Change (%)", "Volume vs 20-Day Avg", "Early Rally Score"]
+                confirmed_cols = ["Company", "Symbol", "Last Close (₹)", "Rally Signal", "Technical Trend", "1-Day Change (%)", "5-Day Change (%)", "20-Day Change (%)", "Volume vs 20-Day Avg", "Early Rally Score"]
+                st.info("Scanner labels are technical screening signals only. Individual Stock Analysis also evaluates fundamentals and may therefore show a different Final Verdict. A confirmed rally now requires a 60-session breakout, 1.5× volume and bullish technical trend; a one-day spike alone is not enough.")
                 early_tab, confirmed_tab = st.tabs([f"🌱 Early Rally Candidates ({len(early)})", f"🚀 Confirmed Rally ({len(confirmed)})"])
                 with early_tab:
                     if not early.empty:
@@ -948,7 +959,7 @@ with overview_tab:
                         st.dataframe(confirmed[[c for c in confirmed_cols if c in confirmed.columns]], use_container_width=True, hide_index=True)
                         st.download_button("Download confirmed rallies (CSV)", confirmed.to_csv(index=False).encode("utf-8"), "indian_confirmed_rallies.csv", "text/csv", key="download_confirmed_rally_v25")
                     else:
-                        st.info("No confirmed rally signals in the current scan.")
+                        st.info("No confirmed 60-day breakout with bullish technical trend was found in the current scan. A one-day price spike alone is not treated as a confirmed rally.")
                 if scan["errors"]:
                     st.warning(f"{len(scan['errors'])} data batch(es) could not be retrieved. Coverage may be incomplete because of Yahoo Finance rate limits or missing symbols.")
             except Exception as exc:
