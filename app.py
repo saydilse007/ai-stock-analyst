@@ -910,17 +910,38 @@ def analyse_crypto_inr(usd_pair):
             for col in ("Open", "High", "Low", "Close", "Adj Close"):
                 if col in data["hist"]:
                     data["hist"][col] = data["hist"][col] * fx
-        # Rebuild price-bearing explanatory text to avoid leaving USD figures in INR mode.
+        # Rebuild any explanatory text that contains converted price values.
+        # Most reasons are percentage/technical statements and remain unchanged;
+        # analyst-target text is explicitly regenerated so it cannot retain USD prices.
+        data["upside_reasons"] = [
+            reason for reason in data.get("upside_reasons", [])
+            if "analyst-consensus target" not in str(reason).lower()
+        ]
+        data["downside_reasons"] = [
+            reason for reason in data.get("downside_reasons", [])
+            if "analyst-consensus target" not in str(reason).lower()
+        ]
+        converted_target = data.get("target")
+        converted_last = data.get("last")
+        if converted_target is not None and converted_last:
+            target_reason = (
+                f"Provider analyst-consensus target is ₹{converted_target:,.2f}, "
+                f"{abs((converted_target / converted_last - 1) * 100):.1f}% "
+                f"{'above' if converted_target > converted_last else 'below'} "
+                "the latest INR price; analyst targets are estimates, not guarantees."
+            )
+            (data["upside_reasons"] if converted_target > converted_last else data["downside_reasons"]).append(target_reason)
         data["quote_currency"] = "INR"
         data["quote_symbol"] = usd_pair
         data["fx_usdinr"] = fx
+        data["currency_conversion_note"] = f"USD-denominated Yahoo data converted using latest available USD/INR rate ({fx:.4f})."
         return data
 
 
 overview_tab, stocks_tab, etfs_tab, crypto_tab = st.tabs(["Overview", "Stocks", "ETFs", "Crypto"])
 with overview_tab:
     st.markdown("## 🚀 Indian Market – Early Rally Scanner")
-    st.caption("V25 scans NSE EQ-listed stocks for early momentum before a large price extension, and separately lists confirmed rallies.")
+    st.caption("V28 scans NSE EQ-listed stocks for early momentum before a large price extension, and separately lists confirmed rallies. BSE-listed stocks remain available through live search and individual analysis; BSE-only listings are not included in the bulk scanner.")
     st.markdown("<div class='section-card'><b>Early detection preference:</b> 3–5% initial move · <b>Horizon:</b> Short term (1–4 weeks) + Medium term (1–3 months) · <b>Universe:</b> NSE EQ stocks · <b>Refresh:</b> 30-minute cache</div>", unsafe_allow_html=True)
     st.markdown("**Early Rally logic:** 100-point setup score using volume expansion, rising RSI, moving-average structure, NIFTY-relative strength, improving MACD, volatility contraction and proximity to a breakout. Early candidates must not already be extended (5-day gain no more than 5%, 20-day gain no more than 10%, and no confirmed 60-day breakout).")
     run_auto_scan = st.button("🔎 Scan all Indian stocks", type="primary", use_container_width=True, key="run_auto_india_rally_v25")
@@ -967,7 +988,7 @@ with overview_tab:
 
     st.markdown("---")
     st.markdown("## 🇮🇳 Indian ETF Early Momentum & Rally Scanner")
-    st.caption("Separate ETF scanner for NSE-listed Indian ETFs. It uses ETF price/volume momentum; check the underlying index or asset before acting. Gold and Silver ETFs should not be compared directly with equity-index ETFs.")
+    st.caption("Separate ETF scanner for NSE-listed Indian ETFs. It scores ETF price/volume momentum only; it does not automatically verify the underlying index, holdings or asset trend. Gold and Silver ETFs should not be compared directly with equity-index ETFs.")
     run_etf_scan = st.button("🔎 Scan all Indian ETFs", type="primary", use_container_width=True, key="run_auto_india_etf_rally_v27")
     if run_etf_scan:
         scan_all_indian_etfs.clear(); load_nse_etf_directory.clear()
@@ -982,7 +1003,7 @@ with overview_tab:
                 x2.metric("ETFs checked", f"{etf_scan['scanned']:,}")
                 x3.metric("Early candidates", f"{len(eearly):,}")
                 x4.metric("Confirmed rallies", f"{len(econfirmed):,}")
-                st.caption(f"Source: {etf_scan['source']} · Daily data may be delayed. Underlying-index confirmation is not automatically verified in this version.")
+                st.caption(f"Source: {etf_scan['source']} · Daily data may be delayed. Underlying-index/asset confirmation is NOT included in the ETF score; verify the issuer factsheet and benchmark separately. The ETF score also omits NIFTY-relative strength, so compare it only among similar ETF types.")
                 et1, et2 = st.tabs([f"🌱 Early ETF Candidates ({len(eearly)})", f"🚀 Confirmed ETF Rally ({len(econfirmed)})"])
                 show_cols = ["Company", "Symbol", "Last Close (₹)", "Early Rally Score", "Score Status", "1-Day Change (%)", "5-Day Change (%)", "20-Day Change (%)", "RSI (14)", "Volume vs 20-Day Avg", "Technical Trend"]
                 with et1:
@@ -1239,11 +1260,11 @@ with crypto_tab:
                     for risk in cd["downside_reasons"]:
                         if risk and str(risk).strip().lower() not in {"none", "nan", "null"}:
                             st.warning(str(risk))
-                    st.caption("Crypto prices and price-history chart are shown in INR (₹), using Yahoo Finance INR pairs where available. Historical returns and volatility are percentages and are currency-independent. Data may be delayed; this analysis does not include on-chain, tokenomics, custody or exchange-solvency analysis.")
+                    st.caption("Crypto prices and price-history chart are shown in INR (₹), using Yahoo Finance INR pairs where available. If an INR pair is unavailable, USD prices and price-valued fields are converted using the latest available USD/INR quote; this fallback is approximate and may use a different timestamp from the crypto quote. Historical returns and volatility are percentages. Data may be delayed; this analysis does not include on-chain, tokenomics, custody or exchange-solvency analysis.")
                 except Exception as ex:
                     st.error(f"Crypto data could not be loaded: {ex}")
     else:
         st.markdown("<div class='section-card'><b>Popular crypto assets</b><p>Bitcoin · Ethereum · Solana · XRP · BNB · Dogecoin · Cardano · Avalanche</p></div>", unsafe_allow_html=True)
 
 st.divider()
-st.caption("For research and education only. Not financial advice. Market data is sourced from Yahoo Finance via yfinance and may be delayed, incomplete, revised or unavailable. Never trade solely on a screening score.")
+st.caption("AI Stock Analyst V28 · For research and education only. Not financial advice. Market data is sourced from Yahoo Finance via yfinance and may be delayed, incomplete, revised or unavailable. Never trade solely on a screening score.")
