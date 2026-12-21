@@ -17,9 +17,8 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import requests
-import os
+import time
 from datetime import datetime, timezone
-from urllib.parse import quote
 
 st.set_page_config(page_title="AI Stock Analyst | Investor Desk", page_icon="📈", layout="wide")
 st.markdown("""
@@ -125,6 +124,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] { color:#1
 [data-testid="stSidebar"] [data-baseweb="select"] * { color:#111111 !important; }
 [data-baseweb="select"] > div, [data-baseweb="input"] > div, input, textarea { background:#ffffff !important; }
 [data-testid="stAlert"] * { color:#111111 !important; }
+.stButton button p, [data-testid="stFormSubmitButton"] button p {color:#ffffff!important}
 </style>
 """, unsafe_allow_html=True)
 
@@ -147,21 +147,13 @@ with st.sidebar:
 
 if refresh != "Off":
     seconds = {"1 minute":60, "5 minutes":300, "15 minutes":900}[refresh]
-    st.markdown(f'<meta http-equiv="refresh" content="{seconds}">', unsafe_allow_html=True)
-
-def resolve_symbol(raw, market_choice="India (NSE/BSE)"):
-    """Resolve only Indian NSE/BSE listings; never fall through to US tickers."""
-    s = str(raw or "").strip().upper()
-    if not s: return ""
-    if s.endswith((".NS", ".BO")): return s
-    # Check NSE first, then BSE. A bare symbol is never interpreted as a US ticker.
-    for candidate in (s + ".NS", s + ".BO"):
-        try:
-            h = yf.Ticker(candidate).history(period="5d", interval="1d")
-            if h is not None and not h.empty: return candidate
-        except Exception:
-            pass
-    return s + ".NS"  # Indian default; analysis will report unavailable data if invalid.
+    st.session_state["last_full_run"] = time.time()
+    @st.fragment(run_every=seconds)
+    def _auto_refresh():
+        # Reruns the app without reloading the page, so selections are kept.
+        if time.time() - st.session_state["last_full_run"] >= seconds - 1:
+            st.rerun()
+    _auto_refresh()
 
 def safe_num(x):
     try:
@@ -244,51 +236,10 @@ def fetch_market_news(symbol):
     except Exception:
         return []
 
-def configured_sec_user_agent():
-    """Read SEC contact identity from Streamlit Secrets or environment without crashing if unset."""
-    try:
-        value = st.secrets.get("SEC_USER_AGENT", "")
-    except Exception:
-        value = ""
-    return str(value or os.environ.get("SEC_USER_AGENT", "")).strip()
-
-
-def fetch_sec_filings(symbol):
-    """Fetch actual filing metadata from SEC EDGAR for US-listed companies."""
-    # SEC asks automated clients to identify themselves with a real contact address.
-    # Configure SEC_USER_AGENT in Streamlit secrets, e.g. "MyStockResearchApp admin@example.com".
-    sec_user_agent = configured_sec_user_agent()
-    if not sec_user_agent:
-        return [], "SEC EDGAR requires a real identifying User-Agent with a contact email. Add SEC_USER_AGENT in Streamlit app settings before relying on automated filing retrieval."
-    headers = {"User-Agent": sec_user_agent, "Accept-Encoding": "gzip, deflate", "Host": "www.sec.gov"}
-    try:
-        mapping_url = "https://www.sec.gov/files/company_tickers.json"
-        mapping = requests.get(mapping_url, headers=headers, timeout=12).json()
-        match = next((v for v in mapping.values() if str(v.get("ticker", "")).upper() == symbol.upper()), None)
-        if not match:
-            return [], "SEC company-ticker mapping did not identify this symbol."
-        cik = str(match["cik_str"]).zfill(10)
-        data = requests.get(f"https://data.sec.gov/submissions/CIK{cik}.json", headers={**headers, "Host": "data.sec.gov"}, timeout=12).json()
-        recent = data.get("filings", {}).get("recent", {})
-        forms, dates, accessions, docs = (recent.get(k, []) for k in ("form", "filingDate", "accessionNumber", "primaryDocument"))
-        rows = []
-        for i, form in enumerate(forms[:100]):
-            if form not in {"10-K", "10-Q", "8-K", "6-K", "20-F", "S-1", "DEF 14A", "SC 13D", "SC 13G"}:
-                continue
-            accession = accessions[i].replace("-", "")
-            url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession}/{docs[i]}"
-            rows.append({"Filing date": dates[i], "Form": form, "Document": url})
-            if len(rows) >= 12: break
-        return rows, None
-    except Exception as exc:
-        return [], f"SEC EDGAR could not be reached right now: {exc}"
-
 def official_announcement_links(symbol):
-    clean = symbol.upper().replace(".NS", "").replace(".BO", "")
     return {
         "NSE corporate announcements": f"https://www.nseindia.com/companies-listing/corporate-filings-announcements",
-        "BSE corporate announcements": f"https://www.bseindia.com/corporates/ann.html",
-        "US SEC EDGAR company search": f"https://www.sec.gov/edgar/search/#/q={quote(clean)}"
+        "BSE corporate announcements": f"https://www.bseindia.com/corporates/ann.html"
     }
 
 # Curated Indian equity aliases make common NSE/BSE names reliable even when
@@ -535,7 +486,7 @@ def scan_all_indian_stocks():
     hits, scanned, errors = [], 0, []
     benchmark_returns = None
     try:
-        benchmark = yf.download("^NSEI", period="8mo", interval="1d", auto_adjust=False, progress=False, threads=False, timeout=25)
+        benchmark = yf.download("^NSEI", period="8mo", interval="1d", auto_adjust=False, progress=False, threads=False, timeout=25, multi_level_index=False)
         if benchmark is not None and not benchmark.empty and "Close" in benchmark:
             bc = pd.to_numeric(benchmark["Close"], errors="coerce").dropna()
             if len(bc) >= 21: benchmark_returns = float((bc.iloc[-1]/bc.iloc[-21]-1)*100)
@@ -741,6 +692,8 @@ def render_live_search(label, placeholder, key, asset_type="stock"):
 
 def analyse(symbol):
     t = yf.Ticker(symbol)
+    is_crypto = str(symbol).upper().endswith(("-INR", "-USD"))
+    days = 365 if is_crypto else 252  # trading days in one year
     hist = t.history(period="2y", interval="1d", auto_adjust=False)
     info = {}
     try: info = t.get_info()
@@ -776,10 +729,10 @@ def analyse(symbol):
     macd = ema12-ema26
     signal = macd.ewm(span=9, adjust=False).mean()
     macd_bull = bool(macd.iloc[-1] > signal.iloc[-1])
-    high52 = safe_num(close.tail(252).max())
-    low52 = safe_num(close.tail(252).min())
-    ret1y = safe_num(close.iloc[-1]/close.iloc[-min(len(close),252)]-1) if len(close)>1 else None
-    vol = safe_num(close.pct_change().tail(30).std()*np.sqrt(252))
+    high52 = safe_num(close.tail(days).max())
+    low52 = safe_num(close.tail(days).min())
+    ret1y = safe_num(close.iloc[-1]/close.iloc[-(days+1)]-1) if len(close)>days else None
+    vol = safe_num(close.pct_change().tail(days).std()*np.sqrt(days))
     market_cap = safe_num(info.get("marketCap"))
     pe = safe_num(info.get("trailingPE"))
     forward_pe = safe_num(info.get("forwardPE"))
@@ -793,7 +746,8 @@ def analyse(symbol):
     # Normalize to a conventional ratio (0.45x) for display and scoring.
     debt_equity = debt_equity_raw / 100.0 if debt_equity_raw is not None else None
     current_ratio = safe_num(info.get("currentRatio"))
-    dividend_yield = safe_num(info.get("dividendYield"))
+    dividend_rate = safe_num(info.get("dividendRate"))
+    dividend_yield = dividend_rate / last if dividend_rate is not None and last else None  # fraction of price
     target = safe_num(info.get("targetMeanPrice"))
     upside = (target/last-1) if target and last else None
 
@@ -830,6 +784,10 @@ def analyse(symbol):
         verdict="WAIT — MOMENTUM EXTENDED"; color="orange"; action="WAIT"
     else:
         verdict="HOLD / MONITOR"; color="blue"; action="HOLD / MONITOR"
+
+    fund_like = str(info.get("quoteType", "")).upper() in ("ETF", "MUTUALFUND", "CRYPTOCURRENCY")
+    if action == "BUY SETUP WATCH" and not (fund_like or is_crypto) and score_coverage < 5:
+        verdict="WAIT — NOT ENOUGH FUNDAMENTAL DATA"; color="orange"; action="WAIT"
 
     # Entry zone is a technical pullback reference, not a guaranteed buy price.
     # Use SMA20/SMA50 and ATR; do not show a fabricated zone when history is inadequate.
@@ -964,7 +922,7 @@ with overview_tab:
         scan_all_indian_stocks.clear(); load_nse_equity_directory.clear()
         st.session_state["auto_rally_scan_requested_v25"] = True
     if st.session_state.get("auto_rally_scan_requested_v25", False):
-        with st.spinner("NSE EQ list load ho rahi hai; stocks ko batches mein early aur confirmed rally signals ke liye scan kiya ja raha hai..."):
+        with st.spinner("Loading the NSE EQ list and scanning stocks in batches for early and confirmed rally signals..."):
             try:
                 scan = scan_all_indian_stocks()
                 early, confirmed = scan["early"], scan["confirmed"]
@@ -1059,7 +1017,7 @@ with stocks_tab:
     if selected_symbol:
         st.markdown("<div style='display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 16px'><span style='background:#e5f4e8;color:#0b5544;border:1px solid #cce7d0;border-radius:30px;padding:6px 12px;font-size:12px;font-weight:700'>OVERVIEW</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>FUNDAMENTALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>TECHNICALS</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>RISK</span><span style='background:#fff;color:#60746a;border:1px solid #e4eae5;border-radius:30px;padding:6px 12px;font-size:12px'>NEWS</span></div>", unsafe_allow_html=True)
 
-    if go and selected_symbol:
+    if selected_symbol and (go or selected_symbol == active_symbol):
         symbol = selected_symbol
         with st.spinner(f"Fetching data for {symbol}..."):
             try:
