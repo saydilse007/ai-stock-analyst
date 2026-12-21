@@ -68,6 +68,33 @@ hr{border-color:#e1e9e2}
 .ai-panel{background:linear-gradient(145deg,#fff,#f2f8ef);border:1px solid #e2e9e2;border-radius:20px;padding:20px;min-height:280px;box-shadow:0 7px 20px rgba(10,55,40,.055)}
 .ai-orb{width:68px;height:68px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#d5ff9c,#8fdf54 48%,#0b5544 100%);margin:5px auto 14px;box-shadow:0 8px 22px rgba(89,169,74,.22)}
 .quick-chip{display:inline-block;background:#eef7e9;border:1px solid #d8ebce;color:#245b3e;border-radius:22px;padding:6px 10px;margin:3px;font-size:.74rem;font-weight:700}
+/* V21: clear search field and meaningful status-card colours */
+[data-testid="stTextInput"] input, [data-baseweb="input"] input {
+  background:#ffffff!important; border:2px solid #7b9b8d!important;
+  border-radius:12px!important; min-height:46px!important;
+  padding:10px 13px!important; color:#18332c!important;
+}
+[data-testid="stTextInput"] [data-baseweb="input"]:focus-within,
+[data-baseweb="input"]:focus-within {
+  border:2px solid #0b7257!important;
+  box-shadow:0 0 0 3px rgba(11,114,87,.14)!important;
+}
+[data-testid="stTextInput"] input::placeholder, input::placeholder {
+  color:#687c72!important; opacity:1!important;
+}
+.status-card {border-radius:15px!important;padding:15px 16px!important;min-height:120px!important;margin:5px 0!important;border:1.5px solid!important;box-shadow:0 5px 14px rgba(20,50,35,.07)!important}
+.status-green {background:#e2f4e6!important;border-color:#9bd5aa!important}
+.status-red {background:#fde7e5!important;border-color:#e9aaa4!important}
+.status-yellow {background:#fff3d2!important;border-color:#e8cf83!important}
+.status-green .status-heading {color:#126b35!important}
+.status-red .status-heading {color:#ad241b!important}
+.status-yellow .status-heading {color:#805600!important}
+.status-detail {color:#263b31!important;font-weight:650!important}
+.verdict-panel {padding:20px 23px;border-radius:18px;margin:14px 0 20px;border:1.5px solid;box-shadow:0 8px 22px rgba(20,50,35,.07)}
+.verdict-green {background:#e2f4e6!important;border-color:#9bd5aa!important;color:#145c32!important}
+.verdict-red {background:#fde7e5!important;border-color:#e9aaa4!important;color:#9f211a!important}
+.verdict-yellow {background:#fff3d2!important;border-color:#e8cf83!important;color:#765100!important}
+.verdict-panel h2 {font-size:1.35rem;margin:.25rem 0;color:inherit!important}
 /* Consistent high-contrast text in all widgets and browser themes */
 html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] { color:#111111 !important; }
 [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
@@ -288,19 +315,75 @@ INDIAN_EQUITY_DIRECTORY = [
 ]
 
 INDIAN_ETF_DIRECTORY = [
+    # Exchange symbols cross-checked against NSE Clearing's Nov-2026 eligible ETF list,
+    # issuer factsheets, and current Indian ETF listings. Live search supplements this set.
     ("Nippon India ETF Nifty 50 BeES", "NIFTYBEES.NS"),
     ("Nippon India ETF Bank BeES", "BANKBEES.NS"),
     ("Nippon India ETF Junior BeES", "JUNIORBEES.NS"),
-    ("Nippon India ETF Gold BeES", "GOLDBEES.NS"),
-    ("Nippon India ETF Silver BeES", "SILVERBEES.NS"),
+    ("Nippon India ETF PSU Bank BeES", "PSUBNKBEES.NS"),
     ("Nippon India ETF Nifty IT", "ITBEES.NS"),
     ("Nippon India ETF Nifty Pharma", "PHARMABEES.NS"),
+    ("Nippon India ETF Nifty Auto", "AUTOBEES.NS"),
+    ("Nippon India ETF Nifty Midcap 150", "MID150BEES.NS"),
+    ("Nippon India ETF Infra BeES", "INFRABEES.NS"),
+    ("Nippon India ETF Gold BeES", "GOLDBEES.NS"),
+    ("Nippon India ETF Silver BeES", "SILVERBEES.NS"),
     ("CPSE ETF", "CPSEETF.NS"),
-    ("Motilal Oswal Nasdaq 100 ETF", "MON100.NS"),
+    ("ICICI Prudential Nifty ETF", "NIFTYIETF.NS"),
+    ("ICICI Prudential Nifty Next 50 ETF", "NEXT50IETF.NS"),
     ("SBI ETF Nifty 50", "SETFNIF50.NS"),
-    ("HDFC Nifty 50 ETF", "HDFCNIF50.NS"),
-    ("ICICI Prudential Nifty 50 ETF", "ICICINIFTY.NS"),
+    ("SBI ETF Nifty Bank", "SBIBANKNIF.NS"),
+    ("SBI ETF Nifty Next 50", "SBINEXT50.NS"),
+    ("Mirae Asset Nifty 50 ETF", "NIFTYETF.NS"),
+    ("Mirae Asset Nifty Midcap 150 ETF", "MIDCAPETF.NS"),
+    ("Mirae Asset Nifty Next 50 ETF", "NEXT50.NS"),
+    ("Kotak Nifty ETF", "NIFTY1.NS"),
+    ("Kotak PSU Bank ETF", "PSUBANK.NS"),
+    ("UTI Nifty ETF", "NIFTYBETA.NS"),
+    ("UTI Bank ETF", "BANKBETA.NS"),
+    ("HDFC Nifty ETF", "HDFCNIFTY.NS"),
+    ("HDFC Nifty Bank ETF", "HDFCNIFBAN.NS"),
+    ("Aditya Birla Sun Life Nifty ETF", "BSLNIFTY.NS"),
+    ("Kotak IT ETF", "IT.NS"),
+    ("Mirae Asset IT ETF", "ITETF.NS"),
+    ("Axis Nifty ETF", "NIFTYAXIS.NS"),
+    ("Motilal Oswal Nasdaq 100 ETF", "MON100.NS"),
+    ("Bharat 22 ETF", "ICICIB22.NS"),
 ]
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def load_nse_etf_directory():
+    """Fetch the complete currently tradable ETF symbol file published by NSE.
+    The curated directory remains a fallback if NSE is temporarily unavailable.
+    """
+    url = "https://nsearchives.nseindia.com/content/equities/eq_etfseclist.csv"
+    headers = {"User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*", "Referer": "https://www.nseindia.com/"}
+    response = requests.get(url, headers=headers, timeout=15)
+    response.raise_for_status()
+    from io import BytesIO
+    frame = pd.read_csv(BytesIO(response.content))
+    frame.columns = [str(c).strip().upper() for c in frame.columns]
+    symbol_col = next((c for c in frame.columns if c in {"SYMBOL", "TCKR SYM", "TICKER"}), None)
+    name_col = next((c for c in frame.columns if c in {"NAME OF COMPANY", "COMPANY NAME", "NAME", "SECURITY NAME"}), None)
+    if not symbol_col:
+        raise ValueError("NSE ETF file did not contain a recognised symbol column")
+    directory = []
+    for _, row in frame.iterrows():
+        symbol = str(row.get(symbol_col, "")).strip().upper()
+        if not symbol or symbol in {"NAN", "SYMBOL"} or symbol == "-":
+            continue
+        name = str(row.get(name_col, symbol)).strip() if name_col else symbol
+        if not name or name.upper() == "NAN":
+            name = symbol
+        directory.append((name, f"{symbol}.NS"))
+    # De-duplicate by exchange ticker while preserving the first official name.
+    unique = {}
+    for name, ticker in directory:
+        unique.setdefault(ticker, (name, ticker))
+    if not unique:
+        raise ValueError("NSE ETF file was empty")
+    return list(unique.values())
+
 
 CRYPTO_DIRECTORY = [
     ("Bitcoin", "BTC-USD"), ("Ethereum", "ETH-USD"), ("Solana", "SOL-USD"),
@@ -317,9 +400,22 @@ def _lookup_instruments_cached(q, market_choice, asset_type="stock"):
         return []
     found = []
     if asset_type == "etf":
-        for name, symbol in INDIAN_ETF_DIRECTORY:
-            if ql in name.casefold() or ql in symbol.casefold():
-                found.append({"label": f"{name} · {symbol} · India ETF", "symbol": symbol,
+        # Search the full NSE-published ETF universe first (refreshed every 6 hours).
+        # Fall back to the curated list if NSE blocks the request or is unavailable.
+        try:
+            india_etfs = load_nse_etf_directory()
+            directory_source = "NSE official ETF list"
+        except Exception:
+            india_etfs = INDIAN_ETF_DIRECTORY
+            directory_source = "India ETF fallback list"
+        seen_symbols = set()
+        for name, symbol in india_etfs:
+            base_symbol = symbol.split(".")[0].casefold()
+            if ql in name.casefold() or ql in base_symbol or ql in symbol.casefold():
+                if symbol.casefold() in seen_symbols:
+                    continue
+                seen_symbols.add(symbol.casefold())
+                found.append({"label": f"{name} · {symbol} · {directory_source}", "symbol": symbol,
                               "name": name, "exchange": "NSI", "quote_type": "ETF"})
     elif asset_type == "crypto":
         for name, symbol in CRYPTO_DIRECTORY:
@@ -335,10 +431,18 @@ def _lookup_instruments_cached(q, market_choice, asset_type="stock"):
                     found.append({"label": f"{name} · {symbol} · Indian Equity", "symbol": symbol,
                                   "name": name, "exchange": "BSE" if suffix == ".BO" else "NSI",
                                   "quote_type": "EQUITY"})
-    try:
-        results = yf.Search(q, max_results=30, news_count=0).quotes or []
-    except Exception:
-        results = []
+    # Yahoo search is a live provider feed, but one query can rank only a small
+    # subset. For ETF searches, merge multiple India-focused live query variants.
+    results = []
+    search_terms = [q]
+    if asset_type == "etf":
+        search_terms.extend([f"India ETF {q}", f"NSE ETF {q}"])
+    for term in search_terms:
+        try:
+            live_quotes = yf.Search(term, max_results=100 if asset_type == "etf" else 30, news_count=0).quotes or []
+            results.extend(live_quotes)
+        except Exception:
+            continue
     for item in results:
         symbol = item.get("symbol")
         name = item.get("longname") or item.get("shortname") or item.get("name") or symbol
@@ -376,7 +480,11 @@ def _lookup_instruments_cached(q, market_choice, asset_type="stock"):
             0 if x["name"].casefold().startswith(ql) or x["symbol"].casefold().startswith(ql) else 1,
             x["name"].casefold()))
     elif asset_type == "etf":
-        found.sort(key=lambda x: (0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1, x["name"].casefold()))
+        found.sort(key=lambda x: (0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1,
+                                 0 if x["symbol"].casefold().startswith(ql) else 1,
+                                 x["name"].casefold()))
+        # Do not truncate NSE directory matches to 20: return the whole matching set.
+        return found[:100]
     return found[:20]
 
 
@@ -609,7 +717,8 @@ with overview_tab:
                 def _signal_card(title, status, detail):
                     palette = {"GREEN": ("#e4f5e8", "#14733b", "#b9e2c3"), "RED": ("#fde9e7", "#b42318", "#f3c2bd"), "YELLOW": ("#fff5d9", "#8a5a00", "#f0dda2")}
                     bg, fg, border = palette[status]
-                    st.markdown(f"<div style='background:{bg};border:1px solid {border};border-radius:14px;padding:13px 14px;min-height:116px;margin:4px 0'><div style='font-size:.7rem;font-weight:850;letter-spacing:.05em;color:{fg}'>{status} · {title}</div><div style='font-size:.86rem;font-weight:650;color:#172b22;margin-top:8px'>{detail}</div></div>", unsafe_allow_html=True)
+                    status_class = {"GREEN":"green", "RED":"red", "YELLOW":"yellow"}[status]
+                    st.markdown(f"<div class='status-card status-{status_class}'><div class='status-heading' style='font-size:.72rem;font-weight:900;letter-spacing:.05em'>{status} · {title}</div><div class='status-detail' style='font-size:.88rem;margin-top:9px'>{detail}</div></div>", unsafe_allow_html=True)
                 # Volume: compare latest session with the preceding 20-session average.
                 vol_status, vol_detail = "YELLOW", "Volume data unavailable."
                 if "Volume" in rh.columns and len(rh) >= 21:
@@ -709,7 +818,8 @@ with stocks_tab:
                 target_help = "Provider analyst-consensus target; unavailable when the data provider does not publish one."
                 c3.metric("Analyst target upside", target_display, help=target_help)
                 c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
-                st.markdown(f'<div class="verdict"><div style="font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;opacity:.7">Screening decision</div><h2 style="margin:.25rem 0;color:{d["color"]}">{d["verdict"]}</h2><div style="opacity:.8">Rule-based market screen only — not a personalised investment recommendation.</div></div>', unsafe_allow_html=True)
+                verdict_class = "green" if d["color"] == "green" else "red" if d["color"] == "red" else "yellow"
+                st.markdown(f'<div class="verdict-panel verdict-{verdict_class}"><div style="font-size:.76rem;letter-spacing:.08em;text-transform:uppercase;font-weight:850;opacity:.8">FINAL STOCK VERDICT</div><h2>{d["verdict"]}</h2><div style="font-size:.84rem;opacity:.85">Rule-based market screen only — not a personalised investment recommendation.</div></div>', unsafe_allow_html=True)
                 a1,a2,a3,a4=st.columns(4)
                 target_signal = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
                 target_note = "Analyst-consensus target from provider" if d["upside"] is not None else "No analyst target published by current data provider; no estimate invented"
@@ -827,9 +937,9 @@ with stocks_tab:
 
 with etfs_tab:
     st.markdown("## ETF & fund research")
-    st.caption("Indian ETFs are included in the curated search, alongside US/global ETFs.")
+    st.caption("Searches the full NSE ETF symbol directory (automatically refreshed every 6 hours), with live Yahoo Finance results as an additional source. If NSE is temporarily unavailable, the built-in fallback list remains available.")
     fund = render_live_search(
-        "Find an ETF", "Type NIFTYBEES, BANKBEES, GOLDBEES, SPY, QQQ…",
+        "Find an ETF", "Search by ETF name, fund house, index or ticker: NIFTYBEES, BANKBEES, GOLDBEES, SBI, HDFC, ICICI…",
         "etfs_v13", "etf")
     if fund:
         fsym = fund["symbol"]
@@ -842,6 +952,8 @@ with etfs_tab:
                     f1.metric("Latest price", fmt_num(fd["last"]))
                     f2.metric("1-year return", fmt_num(fd["ret1y"], True))
                     f3.metric("Annualised volatility", fmt_num(fd["vol"], True))
+                    etf_verdict_class = "green" if fd["color"] == "green" else "red" if fd["color"] == "red" else "yellow"
+                    st.markdown(f'<div class="verdict-panel verdict-{etf_verdict_class}"><div style="font-size:.76rem;letter-spacing:.08em;text-transform:uppercase;font-weight:850;opacity:.8">FINAL ETF VERDICT</div><h2>{fd["verdict"]}</h2><div style="font-size:.84rem;opacity:.85">Technical and available fund-data screening only. Review benchmark, holdings, liquidity and costs before making a decision.</div></div>', unsafe_allow_html=True)
                     # Display ranges in a full-width section to prevent Streamlit metric truncation.
                     buy_low, buy_high = fd.get("buy_low"), fd.get("buy_high")
                     valid_buy_range = (buy_low is not None and buy_high is not None and np.isfinite(buy_low) and np.isfinite(buy_high) and 0 < buy_low <= buy_high)
@@ -880,7 +992,7 @@ with etfs_tab:
                 except Exception as ex:
                     st.error(f"ETF data could not be loaded: {ex}")
     else:
-        st.markdown("<div class='section-card'><b>Indian ETF quick list</b><p>NIFTYBEES · BANKBEES · JUNIORBEES · GOLDBEES · SILVERBEES · ITBEES · MON100</p></div>", unsafe_allow_html=True)
+        st.markdown("<div class='section-card'><b>Indian ETF directory</b><p>Search by ticker, fund house or index. Includes broad-market, bank, IT, pharma, auto, PSU, gold, silver, international and factor ETFs. Newly listed or thinly indexed ETFs may not appear until the data provider indexes them.</p></div>", unsafe_allow_html=True)
 
 with crypto_tab:
     st.markdown("## Crypto research")
