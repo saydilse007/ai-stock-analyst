@@ -928,7 +928,7 @@ def _etf_rsi(close, period=14):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000, strategy_mode="Strict"):
-    """Simulate selected ETF entry strategy, four 5%-step averaging buys and +5% full exits."""
+    """Simulate selected ETF entry strategy, four 5%-step averaging buys and +4% full exits."""
     if not symbols:
         return {"error": "Select at least one ETF."}
     tickers = [str(x) for x in symbols]
@@ -985,25 +985,21 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             hist["EMA20"] = close.ewm(span=20, adjust=False).mean()
             # Current day's traded units, not 20-session average volume.
             daily_volume_ok = hist["Volume"] > 20000
-            # Step 1: detect a confirmed RSI recovery event. RSI must have
-            # touched <=32 in the prior 20 completed sessions, then reach 35-45
-            # and be rising versus the immediately preceding session.
-            recent_rsi_low = hist["RSI"].shift(1).rolling(20, min_periods=1).min()
+            # Replace the former RSI<=32-in-20-days trigger with a bullish
+            # MACD crossover in the previous 20 completed sessions. The MACD
+            # line must still be above its signal line on the entry day.
+            macd_bullish = hist["MACD"] > hist["MACD_SIGNAL"]
+            macd_cross_up = macd_bullish & (hist["MACD"].shift(1) <= hist["MACD_SIGNAL"].shift(1))
+            macd_cross_recent = macd_cross_up.shift(1).rolling(20, min_periods=1).max().fillna(0).astype(bool)
             rsi_bullish = hist["RSI"] > hist["RSI"].shift(1)
-            rsi_recovered = hist["RSI"].between(35, 45) & (recent_rsi_low <= 32) & rsi_bullish
-
-            # Step 2: allow the DMA setup on the recovery day or any of the
-            # following 3 trading sessions (4 sessions including recovery day).
-            # RSI need not still be 35-45 on the later DMA-entry day; the
-            # recovery event must have occurred within this active window.
-            recovery_window = rsi_recovered.rolling(4, min_periods=1).max().astype(bool)
+            rsi_in_entry_zone = hist["RSI"].between(35, 45)
             ma_setup = close < hist["SMA20"]  # 50DMA filter removed as requested
-            hist["BUY_SIGNAL"] = ma_setup & recovery_window & rsi_bullish & daily_volume_ok
+            hist["BUY_SIGNAL"] = (ma_setup & macd_cross_recent & macd_bullish
+                                  & rsi_in_entry_zone & rsi_bullish & daily_volume_ok)
             hist["BUY_REASON"] = (
                 "Pullback setup: close below 20DMA (50DMA filter removed); "
-                "RSI previously touched <=32 and then recovered to 35-45; "
-                "DMA setup occurs on recovery day or within next 3 trading sessions; "
-                "RSI rising on entry day and today's volume >20,000 units"
+                "bullish MACD crossover within previous 20 completed sessions and MACD remains above signal; "
+                "RSI is 35-45 and rising on entry day; today's volume >20,000 units"
             )
             frames[ticker] = hist
             diagnostics.append({"ETF": ticker, "First available date": pd.Timestamp(hist.index.min()).date(),
@@ -1011,13 +1007,13 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                                 "Close below 20DMA": int((close < hist["SMA20"]).sum()),
                                 "20DMA condition (close below)": int(ma_setup.sum()),
                                 "RSI 35-45": int(hist["RSI"].between(35, 45).sum()),
-                                "RSI <=32 in prior 20 sessions": int((recent_rsi_low <= 32).sum()),
-                                "RSI recovery condition": int(rsi_recovered.sum()),
-                                "RSI recovery active (4-session window)": int(recovery_window.sum()),
+                                "MACD bullish crossover (previous 20 sessions)": int(macd_cross_recent.sum()),
+                                "MACD currently above signal": int(macd_bullish.sum()),
+                                "RSI 35-45": int(rsi_in_entry_zone.sum()),
                                 "RSI rising": int(rsi_bullish.sum()),
-                                "20DMA + RSI recovery (same day)": int((ma_setup & rsi_recovered).sum()),
-                                "20DMA + recovery window": int((ma_setup & recovery_window).sum()),
-                                "20DMA + recovery window + rising": int((ma_setup & recovery_window & rsi_bullish).sum()),
+                                "20DMA + recent MACD crossover": int((ma_setup & macd_cross_recent).sum()),
+                                "20DMA + MACD crossover + bullish MACD": int((ma_setup & macd_cross_recent & macd_bullish).sum()),
+                                "20DMA + MACD + RSI zone/rising": int((ma_setup & macd_cross_recent & macd_bullish & rsi_in_entry_zone & rsi_bullish).sum()),
                                 "Daily volume >20k": int(daily_volume_ok.sum()),
                                 "All conditions / Buy signals": int(hist["BUY_SIGNAL"].sum()),
                                 "Status": "OK"})
@@ -1045,13 +1041,13 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             exited_today = False
             if pos["units"] > 0:
                 avg_cost = pos["cost"] / pos["units"]
-                if price >= avg_cost * 1.05:
+                if price >= avg_cost * 1.04:
                     proceeds = pos["units"] * price
                     pnl = proceeds - pos["cost"]
                     cash += proceeds
-                    trades.append({"Date": day, "ETF": ticker, "Action": "SELL ALL (5% target)",
+                    trades.append({"Date": day, "ETF": ticker, "Action": "SELL ALL (4% target)",
                                    "Price (₹)": price, "Units": pos["units"], "Amount (₹)": proceeds,
-                                   "Realised P&L (₹)": pnl, "Reason": "Price reached 5% above weighted average cost"})
+                                   "Realised P&L (₹)": pnl, "Reason": "Price reached 4% above weighted average cost"})
                     positions[ticker] = {"units": 0.0, "cost": 0.0, "last_buy": None, "dip_count": 0,
                                          "next_dip_amount": 500.0, "buy_count": 0}
                     pos = positions[ticker]
@@ -1411,11 +1407,11 @@ with etf_algo_tab:
         max_selections=40,
         help="Select only ETFs you may later approve for the live strategy. Liquid ETFs are excluded from this initial selector."
     )
-    strategy_mode = "RSI Recovery Pullback (20DMA only)"
+    strategy_mode = "MACD Pullback (20DMA only)"
     st.info(
         "Active Buy Strategy: Price below 20DMA; 50DMA filter removed; "
-        "RSI touched 32 or below within the previous 20 completed sessions, has recovered "
-        "to 35-45 and is rising versus the previous session; today's traded volume must be above 20,000 units. "
+        "bullish MACD crossover within the previous 20 completed sessions and MACD remains above its signal line; "
+        "RSI must be 35-45 and rising versus the previous session; today's traded volume must be above 20,000 units. "
         "The old Strict Buy conditions have been removed."
     )
     date_col1, date_col2, capital_col = st.columns(3)
@@ -1430,11 +1426,12 @@ with etf_algo_tab:
     st.markdown("\n".join([
         "- Initial simulated buy: ₹3,000 per ETF when the revised entry conditions pass.",
         "- Price must be below 20DMA; no 50DMA filter is applied.",
-        "- RSI must have touched 32 or below within the previous 20 completed sessions; current RSI must be 35-45 and higher than the previous session.",
+        "- MACD line must have crossed above its signal line within the previous 20 completed sessions and remain above it on the entry day.",
+        "- Current RSI must be 35-45 and higher than the previous session.",
         "- Current day's traded volume must be greater than 20,000 units (not 20-day average volume).",
         "- Old Strict Buy conditions have been removed.",
         "- Averaging: ₹500 when price falls 5% below the previous buy price, up to four dip buys.",
-        "- Exit: sell the full simulated holding when price reaches 5% above weighted average cost.",
+        "- Exit: sell the full simulated holding when price reaches 4% above weighted average cost.",
         "- Shared cash balance: simulated purchases cannot exceed available cash."
     ]))
     if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
