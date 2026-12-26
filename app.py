@@ -989,16 +989,13 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             # trading sessions; the current session is therefore within the
             # next-three-session recovery window. Current RSI must be 35-45.
             recent_rsi_low = hist["RSI"].shift(1).rolling(3, min_periods=1).min()
-            rsi_bullish = ((hist["RSI"] > hist["RSI"].shift(1)) &
-                           (hist["RSI"] > hist["RSI"].shift(3)))
-            hist["BUY_SIGNAL"] = (
-                (close < hist["SMA20"]) &
-                (close > hist["SMA50"]) &
-                (hist["RSI"].between(35, 45)) &
-                (recent_rsi_low <= 32) &
-                rsi_bullish &
-                daily_volume_ok
-            )
+            # Bullish recovery is defined as RSI rising versus the immediately
+            # preceding completed session. The prior <=32 touch is checked
+            # separately over the previous three completed sessions.
+            rsi_bullish = hist["RSI"] > hist["RSI"].shift(1)
+            ma_setup = (close < hist["SMA20"]) & (close > hist["SMA50"])
+            rsi_recovered = hist["RSI"].between(35, 45) & (recent_rsi_low <= 32)
+            hist["BUY_SIGNAL"] = ma_setup & rsi_recovered & rsi_bullish & daily_volume_ok
             hist["BUY_REASON"] = (
                 "Pullback setup: close below 20DMA but above 50DMA; "
                 "RSI touched <=32 within previous 3 sessions, now 35-45 and rising; "
@@ -1009,11 +1006,15 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                                 "Last available date": pd.Timestamp(hist.index.max()).date(), "Rows": len(hist),
                                 "Close below 20DMA": int((close < hist["SMA20"]).sum()),
                                 "Close above 50DMA": int((close > hist["SMA50"]).sum()),
+                                "Both DMA conditions": int(ma_setup.sum()),
                                 "RSI 35-45": int(hist["RSI"].between(35, 45).sum()),
                                 "RSI <=32 in prior 3 sessions": int((recent_rsi_low <= 32).sum()),
+                                "RSI recovery condition": int(rsi_recovered.sum()),
                                 "RSI rising": int(rsi_bullish.sum()),
+                                "DMA + RSI recovery": int((ma_setup & rsi_recovered).sum()),
+                                "DMA + RSI + rising": int((ma_setup & rsi_recovered & rsi_bullish).sum()),
                                 "Daily volume >20k": int(daily_volume_ok.sum()),
-                                "Buy signals": int(hist["BUY_SIGNAL"].sum()),
+                                "All conditions / Buy signals": int(hist["BUY_SIGNAL"].sum()),
                                 "Status": "OK"})
         except Exception as exc:
             diagnostics.append({"ETF": ticker, "Rows": 0, "Buy signals": 0, "Status": f"Processing error: {str(exc)[:120]}"})
@@ -1409,7 +1410,7 @@ with etf_algo_tab:
     st.info(
         "Active Buy Strategy: Price below 20DMA but above 50DMA; "
         "RSI touched 32 or below within the previous 3 completed sessions, has recovered "
-        "to 35-45 and is rising; today's traded volume must be above 20,000 units. "
+        "to 35-45 and is rising versus the previous session; today's traded volume must be above 20,000 units. "
         "The old Strict Buy conditions have been removed."
     )
     date_col1, date_col2, capital_col = st.columns(3)
@@ -1424,7 +1425,7 @@ with etf_algo_tab:
     st.markdown("\n".join([
         "- Initial simulated buy: ₹3,000 per ETF when the revised entry conditions pass.",
         "- Price must be below 20DMA and above 50DMA.",
-        "- RSI must have touched 32 or below within the previous 3 completed sessions; current RSI must be 35-45 and rising.",
+        "- RSI must have touched 32 or below within the previous 3 completed sessions; current RSI must be 35-45 and higher than the previous session.",
         "- Current day's traded volume must be greater than 20,000 units (not 20-day average volume).",
         "- Old Strict Buy conditions have been removed.",
         "- Averaging: ₹500 when price falls 5% below the previous buy price, up to four dip buys.",
