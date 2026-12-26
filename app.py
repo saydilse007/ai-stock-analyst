@@ -938,22 +938,37 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
         return {"error": "Historical price data was unavailable for the selected ETFs."}
 
     frames = {}
+    diagnostics = []
     for ticker in tickers:
         try:
+            # yfinance may return either (Ticker, Price) or (Price, Ticker)
+            # MultiIndex columns depending on version and download shape.
             if isinstance(raw.columns, pd.MultiIndex):
-                available = raw.columns.get_level_values(0)
-                if ticker not in available:
+                hist = None
+                for level in range(raw.columns.nlevels):
+                    if ticker in raw.columns.get_level_values(level):
+                        try:
+                            hist = raw.xs(ticker, axis=1, level=level, drop_level=True).copy()
+                            break
+                        except Exception:
+                            pass
+                if hist is None:
+                    diagnostics.append({"ETF": ticker, "Rows": 0, "Buy signals": 0, "Status": "Ticker columns not found in Yahoo response"})
                     continue
-                hist = raw[ticker].copy()
             else:
                 if len(tickers) != 1:
+                    diagnostics.append({"ETF": ticker, "Rows": 0, "Buy signals": 0, "Status": "Yahoo returned flat columns for multiple tickers"})
                     continue
                 hist = raw.copy()
+            # Normalize column labels (some provider versions vary in casing).
+            hist.columns = [str(c).title() for c in hist.columns]
             needed = {"Close", "High", "Low", "Volume"}
             if not needed.issubset(set(hist.columns)):
+                diagnostics.append({"ETF": ticker, "Rows": 0, "Buy signals": 0, "Status": "Missing required OHLCV columns"})
                 continue
             hist = hist.dropna(subset=["Close", "Volume"]).copy()
-            if len(hist) < 35:
+            if len(hist) < 60:
+                diagnostics.append({"ETF": ticker, "Rows": len(hist), "Buy signals": 0, "Status": "Insufficient history (need at least 60 sessions)"})
                 continue
             close = hist["Close"].astype(float)
             delta = close.diff()
@@ -990,11 +1005,20 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                 "today's volume >20,000 units"
             )
             frames[ticker] = hist
-        except Exception:
-            continue
+            diagnostics.append({"ETF": ticker, "Rows": len(hist),
+                                "Close below 20DMA": int((close < hist["SMA20"]).sum()),
+                                "Close above 50DMA": int((close > hist["SMA50"]).sum()),
+                                "RSI 35-40": int(hist["RSI"].between(35, 40).sum()),
+                                "Prior RSI <=32": int((prior_rsi_low <= 32).sum()),
+                                "RSI rising": int(rsi_bullish.sum()),
+                                "Daily volume >20k": int(daily_volume_ok.sum()),
+                                "Buy signals": int(hist["BUY_SIGNAL"].sum()),
+                                "Status": "OK"})
+        except Exception as exc:
+            diagnostics.append({"ETF": ticker, "Rows": 0, "Buy signals": 0, "Status": f"Processing error: {str(exc)[:120]}"})
 
     if not frames:
-        return {"error": "No selected ETF returned enough usable history. Check symbols and date range."}
+        return {"error": "No selected ETF returned enough usable history. Check symbols/date range or Yahoo Finance response.", "diagnostics": pd.DataFrame(diagnostics)}
 
     all_dates = sorted(set().union(*(set(df.index) for df in frames.values())))
     cash = float(starting_capital)
@@ -1076,7 +1100,8 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             "total_return": (final_value / starting_capital - 1) if starting_capital else 0.0,
             "realised_pnl": realised, "symbols_requested": len(tickers), "symbols_tested": len(frames),
             "data_start": min(df.index.min() for df in frames.values()),
-            "data_end": max(df.index.max() for df in frames.values())}
+            "data_end": max(df.index.max() for df in frames.values()),
+            "diagnostics": pd.DataFrame(diagnostics)}
 
 
 overview_tab, stocks_tab, etfs_tab, crypto_tab, etf_algo_tab = st.tabs(["Overview", "Stocks", "ETFs", "Crypto", "ETF Algo Trading"] )
@@ -1421,8 +1446,14 @@ with etf_algo_tab:
     if result:
         if result.get("error"):
             st.error(result["error"])
+            if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
+                st.markdown("### Data / signal diagnostics")
+                st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
         else:
             st.caption(f"Strategy: {strategy_mode} · Data window: {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs requested: {result['symbols_requested']} · ETFs with usable history: {result['symbols_tested']}")
+            if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
+                with st.expander("Why are there zero trades? — ETF-wise diagnostics", expanded=result["trades"].empty):
+                    st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
             k2.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
