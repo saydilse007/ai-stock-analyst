@@ -933,7 +933,7 @@ def _etf_rsi(close, period=14):
     return 100 - (100 / (1 + rs))
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000, strategy_mode="Strict (2 of 2)"):
+def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000, strategy_mode="Strict (2 of 2)", initial_trade_amount=3000, buy_on_dip_total=500):
     """Flexible ETF strategy: enter when at least 2 of 4 technical conditions pass and daily volume exceeds 20,000; four 5%-step averaging buys and +4% full exits."""
     if not symbols:
         return {"error": "Select at least one ETF."}
@@ -1020,8 +1020,9 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
     # Running per-ETF budgets: they never reset after a quiet month or a completed trade.
     # Monthly positive realised profit is shared across the selected ETF universe;
     # 50% raises the next initial-buy amount and 50% raises the averaging reserve.
-    initial_buy_amounts = {ticker: 3000.0 for ticker in frames}
-    dip_buy_amounts = {ticker: 500.0 for ticker in frames}
+    initial_buy_amounts = {ticker: float(initial_trade_amount) for ticker in frames}
+    # User-entered Buy on Dip amount is the total reserve across four equal dip tranches.
+    dip_buy_amounts = {ticker: float(buy_on_dip_total) / 4.0 for ticker in frames}
     monthly_realised_pnl = 0.0
     active_month = None
     compounding_log = []
@@ -1487,15 +1488,21 @@ with etf_algo_tab:
     with capital_col:
         bt_capital = st.number_input("Starting capital (₹)", min_value=10000, max_value=10000000,
                                      value=200000, step=10000, key="etf_bt_capital")
+    amount_col1, amount_col2 = st.columns(2)
+    with amount_col1:
+        initial_trade_amount = st.number_input("Initial trade amount per ETF (₹)", min_value=100, max_value=1000000, value=3000, step=500, key="etf_initial_trade_amount")
+    with amount_col2:
+        buy_on_dip_total = st.number_input("Total Buy on Dip reserve per ETF (₹)", min_value=100, max_value=1000000, value=500, step=100, key="etf_buy_on_dip_total")
+    st.caption(f"Each of the 4 dip buys starts with ₹{buy_on_dip_total / 4:,.2f}. Monthly positive realised profit is split 50:50: half increases principal/initial-buy budget, half increases the dip reserve and is divided equally across 4 dip levels.")
     st.markdown("**Rules used in this preliminary test**")
     st.markdown("\n".join([
-        "- Initial simulated buy starts at ₹3,000 per ETF; its running amount can increase through monthly compounding.",
+        f"- Initial simulated buy starts at the user-entered ₹{initial_trade_amount:,.2f} per ETF; its running amount increases through compounding.",
         "- Entry: both remaining technical conditions must pass on the same session (2 of 2).",
         "- Condition 1: RSI (14) greater than 35.",
         "- Condition 2: MACD line above its Signal Line.",
         "- Additional mandatory liquidity filter: current day's traded volume must be greater than 20,000 units.",
-        "- Averaging starts at ₹500 when price falls 5% below the previous buy price, up to four dip buys; its running amount also compounds.",
-        "- Monthly positive realised profit is divided across selected ETFs: 50% increases each ETF's initial-buy budget and 50% increases its four-dip reserve equally.",
+        f"- Buy on Dip reserve starts at ₹{buy_on_dip_total:,.2f} per ETF, split equally across four 5% dip buys (₹{buy_on_dip_total / 4:,.2f} each); its running amount also compounds.",
+        "- Monthly positive realised profit is divided across selected ETFs: 50% increases principal/initial-buy budget and 50% increases Buy on Dip reserve, split equally across four dip levels.",
         "- No-trade months do not reset budgets; compounding carries forward and repeated re-entries use the latest running amount.",
         "- Exit: sell the full simulated holding when price reaches 4% above weighted average cost.",
         "- Every INITIAL BUY card shows PASS/FAIL for RSI >35 and MACD bullish, plus the 2/2 count and volume filter.",
@@ -1509,7 +1516,7 @@ with etf_algo_tab:
         else:
             with st.spinner("Downloading historical ETF data and simulating the strategy..."):
                 try:
-                    result = run_etf_algo_backtest(tuple(selected_symbols), bt_start.isoformat(), bt_end.isoformat(), bt_capital, strategy_mode)
+                    result = run_etf_algo_backtest(tuple(selected_symbols), bt_start.isoformat(), bt_end.isoformat(), bt_capital, strategy_mode, initial_trade_amount, buy_on_dip_total)
                     st.session_state["etf_algo_backtest_result"] = result
                 except Exception as exc:
                     st.session_state["etf_algo_backtest_result"] = {"error": str(exc)}
