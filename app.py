@@ -985,21 +985,25 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             hist["EMA20"] = close.ewm(span=20, adjust=False).mean()
             # Current day's traded units, not 20-session average volume.
             daily_volume_ok = hist["Volume"] > 20000
-            # RSI must have touched <=32 within the previous 3 completed
-            # trading sessions; the current session is therefore within the
-            # next-three-session recovery window. Current RSI must be 35-45.
+            # Step 1: detect a confirmed RSI recovery event. RSI must have
+            # touched <=32 in the prior 3 completed sessions, then reach 35-45
+            # and be rising versus the immediately preceding session.
             recent_rsi_low = hist["RSI"].shift(1).rolling(3, min_periods=1).min()
-            # Bullish recovery is defined as RSI rising versus the immediately
-            # preceding completed session. The prior <=32 touch is checked
-            # separately over the previous three completed sessions.
             rsi_bullish = hist["RSI"] > hist["RSI"].shift(1)
+            rsi_recovered = hist["RSI"].between(35, 45) & (recent_rsi_low <= 32) & rsi_bullish
+
+            # Step 2: allow the DMA setup on the recovery day or any of the
+            # following 3 trading sessions (4 sessions including recovery day).
+            # RSI need not still be 35-45 on the later DMA-entry day; the
+            # recovery event must have occurred within this active window.
+            recovery_window = rsi_recovered.rolling(4, min_periods=1).max().astype(bool)
             ma_setup = (close < hist["SMA20"]) & (close > hist["SMA50"])
-            rsi_recovered = hist["RSI"].between(35, 45) & (recent_rsi_low <= 32)
-            hist["BUY_SIGNAL"] = ma_setup & rsi_recovered & rsi_bullish & daily_volume_ok
+            hist["BUY_SIGNAL"] = ma_setup & recovery_window & rsi_bullish & daily_volume_ok
             hist["BUY_REASON"] = (
                 "Pullback setup: close below 20DMA but above 50DMA; "
-                "RSI touched <=32 within previous 3 sessions, now 35-45 and rising; "
-                "today's volume >20,000 units"
+                "RSI previously touched <=32 and then recovered to 35-45; "
+                "DMA setup occurs on recovery day or within next 3 trading sessions; "
+                "RSI rising on entry day and today's volume >20,000 units"
             )
             frames[ticker] = hist
             diagnostics.append({"ETF": ticker, "First available date": pd.Timestamp(hist.index.min()).date(),
@@ -1010,9 +1014,11 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                                 "RSI 35-45": int(hist["RSI"].between(35, 45).sum()),
                                 "RSI <=32 in prior 3 sessions": int((recent_rsi_low <= 32).sum()),
                                 "RSI recovery condition": int(rsi_recovered.sum()),
+                                "RSI recovery active (4-session window)": int(recovery_window.sum()),
                                 "RSI rising": int(rsi_bullish.sum()),
-                                "DMA + RSI recovery": int((ma_setup & rsi_recovered).sum()),
-                                "DMA + RSI + rising": int((ma_setup & rsi_recovered & rsi_bullish).sum()),
+                                "DMA + RSI recovery (same day)": int((ma_setup & rsi_recovered).sum()),
+                                "DMA + recovery window": int((ma_setup & recovery_window).sum()),
+                                "DMA + recovery window + rising": int((ma_setup & recovery_window & rsi_bullish).sum()),
                                 "Daily volume >20k": int(daily_volume_ok.sum()),
                                 "All conditions / Buy signals": int(hist["BUY_SIGNAL"].sum()),
                                 "Status": "OK"})
