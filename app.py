@@ -1001,28 +1001,33 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             macd_bullish = hist["MACD"] > hist["MACD_SIGNAL"]
             daily_volume_ok = hist["Volume"] > 20000
             # RSI must have dipped to <=32 at least once in the previous
-            # 20 completed sessions, then recover into 35-40 and be rising.
+            # 20 completed sessions, then recover into 32-42 and be rising.
             prior_rsi_low = hist["RSI"].shift(1).rolling(20, min_periods=20).min()
             rsi_bullish = ((hist["RSI"] > hist["RSI"].shift(1)) &
                            (hist["RSI"] > hist["RSI"].shift(3)))
-            hist["BUY_SIGNAL"] = (
-                macd_bullish &
-                hist["RSI"].between(35, 40) &
-                (prior_rsi_low < 32) &
-                rsi_bullish &
-                daily_volume_ok
-            )
+            # Progressive intersections reveal exactly which rule eliminates setups.
+            rsi_band_ok = hist["RSI"].between(32, 42)
+            prior_recovery_ok = prior_rsi_low < 32
+            stage_macd_rsi = macd_bullish & rsi_band_ok
+            stage_prior_dip = stage_macd_rsi & prior_recovery_ok
+            stage_rising = stage_prior_dip & rsi_bullish
+            stage_volume = stage_rising & daily_volume_ok
+            hist["BUY_SIGNAL"] = stage_volume
             hist["BUY_REASON"] = (
                 "MACD above signal line; RSI dipped below 32 in prior 20 sessions, "
-                "now 35-40 and rising; today's volume >20,000 units"
+                "now 32-42 and rising; today's volume >20,000 units"
             )
             frames[ticker] = hist
             diagnostics.append({"ETF": ticker, "Rows": len(hist),
-                                "MACD bullish": int(macd_bullish.sum()),
-                                "RSI 35-40": int(hist["RSI"].between(35, 40).sum()),
-                                "Prior RSI <32 (20 sessions)": int((prior_rsi_low < 32).sum()),
-                                "RSI rising": int(rsi_bullish.sum()),
-                                "Daily volume >20k": int(daily_volume_ok.sum()),
+                                "MACD bullish (individual)": int(macd_bullish.sum()),
+                                "RSI 32-42 (individual)": int(rsi_band_ok.sum()),
+                                "Prior RSI <32 / 20d (individual)": int(prior_recovery_ok.sum()),
+                                "RSI rising (individual)": int(rsi_bullish.sum()),
+                                "Daily volume >20k (individual)": int(daily_volume_ok.sum()),
+                                "MACD + RSI": int(stage_macd_rsi.sum()),
+                                "+ Prior RSI dip": int(stage_prior_dip.sum()),
+                                "+ RSI rising": int(stage_rising.sum()),
+                                "+ Volume (final buys)": int(stage_volume.sum()),
                                 "Buy signals": int(hist["BUY_SIGNAL"].sum()),
                                 "Status": "OK"})
         except Exception as exc:
@@ -1418,7 +1423,7 @@ with etf_algo_tab:
     strategy_mode = "MACD + RSI Recovery"
     st.info(
         "Active Buy Strategy: MACD line above its signal line; RSI went below 32 "
-        "at least once in the previous 20 completed sessions, has recovered to 35-40 "
+        "at least once in the previous 20 completed sessions, has recovered to 32-42 "
         "and is rising; today's traded volume must be above 20,000 units. "
         "Both 20DMA and 50DMA filters have been removed."
     )
@@ -1434,7 +1439,7 @@ with etf_algo_tab:
     st.markdown("\n".join([
         "- Initial simulated buy: ₹3,000 per ETF when the revised entry conditions pass.",
         "- MACD line must be above its signal line (bullish MACD); no 20DMA or 50DMA filter.",
-        "- RSI must have gone strictly below 32 at least once in the previous 20 completed sessions; current RSI must be 35-40 and rising.",
+        "- RSI must have gone strictly below 32 at least once in the previous 20 completed sessions; current RSI must be 32-42 and rising.",
         "- Current day's traded volume must be greater than 20,000 units (not 20-day average volume).",
         "- Old Strict Buy conditions have been removed.",
         "- Averaging: ₹500 when price falls 5% below the previous buy price, up to four dip buys.",
@@ -1463,7 +1468,7 @@ with etf_algo_tab:
         else:
             st.caption(f"Strategy: {strategy_mode} · Data window: {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs requested: {result['symbols_requested']} · ETFs with usable history: {result['symbols_tested']}")
             if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
-                with st.expander("Why are there zero trades? — ETF-wise diagnostics", expanded=result["trades"].empty):
+                with st.expander("Which condition removes the signals? — Step-by-step diagnostics", expanded=result["trades"].empty):
                     st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
@@ -1484,7 +1489,7 @@ with etf_algo_tab:
                 st.dataframe(result["trades"].style.format({"Price (₹)":"₹{:,.2f}", "Units":"{:.4f}", "Amount (₹)":"₹{:,.2f}", "Realised P&L (₹)":"₹{:,.2f}"}), use_container_width=True, hide_index=True)
                 st.download_button("Download backtest transactions (CSV)", result["trades"].to_csv(index=False).encode("utf-8"), "etf_algo_backtest_trades.csv", "text/csv", key="download_etf_algo_trades")
             else:
-                st.info("No simulated trades occurred. This may mean the revised RSI-recovery pullback conditions were not met during the selected period or data was incomplete.")
+                st.info("No simulated trades occurred. Check the step-by-step diagnostics above: the first progressive column that falls to zero identifies the condition combination blocking entries.")
             st.caption("Important: This is a simplified historical simulation using daily closing prices. It does not model intraday execution, bid–ask spread, slippage, brokerage, taxes, corporate actions beyond adjusted prices, or monthly compounding. Historical results do not predict future performance.")
     else:
         st.info("Choose ETFs and a historical date range, then run the backtest. The system will only simulate trades; it will not place real orders.")
