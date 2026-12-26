@@ -9,17 +9,7 @@ except ImportError:
     st_searchbox = None
     LIVE_SEARCHBOX_AVAILABLE = False
 
-# Suppress literal missing-value placeholders from any Streamlit write call.
-_original_st_write = st.write
-def _write_without_missing_values(*args, **kwargs):
-    filtered = [value for value in args if not (
-        value is None or
-        (isinstance(value, str) and value.strip().lower() in {"none", "null", "nan"})
-    )]
-    if filtered:
-        return _original_st_write(*filtered, **kwargs)
-    return None
-st.write = _write_without_missing_values
+# Keep Streamlit APIs unmodified; monkey-patching st.write can expose internal DeltaGenerator objects.
 import yfinance as yf
 import pandas as pd
 import numpy as np
