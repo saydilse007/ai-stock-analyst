@@ -1154,11 +1154,19 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
     execution_summary_df = pd.DataFrame(execution_rows)
     final_value = float(daily_df["Portfolio Value (₹)"].iloc[-1]) if not daily_df.empty else cash
     realised = float(trade_df.loc[trade_df["Action"].str.startswith("SELL"), "Realised P&L (₹)"].sum()) if not trade_df.empty else 0.0
+    unrealised = float(open_df["Unrealised P&L (₹)"].sum()) if not open_df.empty else 0.0
+    net_pnl = realised + unrealised
+    # Reconcile ending equity to starting capital plus realised and unrealised P&L.
+    # Keep cash + marked-to-market holdings as the authoritative portfolio value.
+    reconciled_value = float(starting_capital) + net_pnl
+    reconciliation_difference = final_value - reconciled_value
     return {"trades": trade_df, "daily": daily_df, "open": open_df, "execution_summary": execution_summary_df, "cash": cash,
             "compounding": compounding_df,
             "starting_capital": float(starting_capital), "final_value": final_value,
             "total_return": (final_value / starting_capital - 1) if starting_capital else 0.0,
-            "realised_pnl": realised, "symbols_requested": len(tickers), "symbols_tested": len(frames),
+            "realised_pnl": realised, "unrealised_pnl": unrealised, "net_pnl": net_pnl,
+            "reconciliation_difference": reconciliation_difference,
+            "symbols_requested": len(tickers), "symbols_tested": len(frames),
             "data_start": min(df.index.min() for df in frames.values()),
             "data_end": max(df.index.max() for df in frames.values()),
             "diagnostics": pd.DataFrame(diagnostics)}
@@ -1517,11 +1525,13 @@ with etf_algo_tab:
             if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
                 with st.expander("Why are there zero trades? — ETF-wise diagnostics", expanded=result["trades"].empty):
                     st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
-            k1, k2, k3, k4 = st.columns(4)
+            k1, k2, k3, k4, k5 = st.columns(5)
             k1.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
             k2.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
             k3.metric("Total return", f"{result['total_return']*100:.2f}%")
             k4.metric("Realised P&L", f"₹{result['realised_pnl']:,.0f}")
+            k5.metric("Unrealised P&L", f"₹{result['unrealised_pnl']:,.0f}")
+            st.caption(f"P&L reconciliation: Realised ₹{result['realised_pnl']:,.2f} + Unrealised ₹{result['unrealised_pnl']:,.2f} = Net P&L ₹{result['net_pnl']:,.2f}. Final value = Starting capital + Net P&L. Reconciliation difference: ₹{result['reconciliation_difference']:,.2f}.")
             if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
                 st.markdown("### Condition trigger counts")
                 st.caption("Each count is the number of historical trading sessions on which that individual condition was true, shown ETF-wise. These are condition triggers, not completed buy orders.")
