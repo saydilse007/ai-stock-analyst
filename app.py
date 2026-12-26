@@ -1118,9 +1118,43 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
     compounding_df = pd.DataFrame(compounding_log)
     daily_df = pd.DataFrame(daily)
     open_df = pd.DataFrame(open_rows)
+    # Per-ETF trade-cycle report. A cycle begins at INITIAL BUY and ends at SELL ALL.
+    # Averaging buys remain executions within that cycle, not separate completed trades.
+    execution_rows = []
+    for ticker in frames:
+        etf_trades = trade_df[trade_df["ETF"] == ticker].sort_values("Date") if not trade_df.empty else pd.DataFrame()
+        initial_entries = int((etf_trades["Action"] == "INITIAL BUY").sum()) if not etf_trades.empty else 0
+        dip_entries = int(etf_trades["Action"].astype(str).str.startswith("DIP BUY").sum()) if not etf_trades.empty else 0
+        sell_mask = etf_trades["Action"].astype(str).str.startswith("SELL ALL") if not etf_trades.empty else pd.Series(dtype=bool)
+        completed_exits = int(sell_mask.sum()) if not etf_trades.empty else 0
+        profit_exits = completed_exits  # Every SELL ALL in this simulator is the +4% target exit.
+        holding_days = []
+        open_cycle_start = None
+        if not etf_trades.empty:
+            for _, event in etf_trades.iterrows():
+                action = str(event["Action"])
+                event_date = pd.Timestamp(event["Date"])
+                if action == "INITIAL BUY":
+                    open_cycle_start = event_date
+                elif action.startswith("SELL ALL") and open_cycle_start is not None:
+                    holding_days.append(max(0, (event_date - open_cycle_start).days))
+                    open_cycle_start = None
+        currently_open = bool(positions[ticker]["units"] > 0)
+        realised_etf_pnl = float(etf_trades.loc[sell_mask, "Realised P&L (₹)"].sum()) if not etf_trades.empty else 0.0
+        execution_rows.append({"ETF": ticker, "Completed trades (full exits)": completed_exits,
+                               "4% profit-target exits": profit_exits,
+                               "Initial BUY executions": initial_entries,
+                               "5% dip / averaging triggers": dip_entries,
+                               "Averaging BUY executions": dip_entries,
+                               "Total BUY executions": initial_entries + dip_entries,
+                               "Average holding days (completed trades)": round(float(np.mean(holding_days)), 1) if holding_days else 0.0,
+                               "Realised P&L (₹)": realised_etf_pnl,
+                               "Currently open position": "YES" if currently_open else "NO",
+                               "Trade cycles incl. open position": completed_exits + int(currently_open)})
+    execution_summary_df = pd.DataFrame(execution_rows)
     final_value = float(daily_df["Portfolio Value (₹)"].iloc[-1]) if not daily_df.empty else cash
     realised = float(trade_df.loc[trade_df["Action"].str.startswith("SELL"), "Realised P&L (₹)"].sum()) if not trade_df.empty else 0.0
-    return {"trades": trade_df, "daily": daily_df, "open": open_df, "cash": cash,
+    return {"trades": trade_df, "daily": daily_df, "open": open_df, "execution_summary": execution_summary_df, "cash": cash,
             "compounding": compounding_df,
             "starting_capital": float(starting_capital), "final_value": final_value,
             "total_return": (final_value / starting_capital - 1) if starting_capital else 0.0,
@@ -1494,6 +1528,10 @@ with etf_algo_tab:
                 trigger_cols = [c for c in ["ETF", "Rows", "RSI >35", "MACD bullish", "Days with both conditions (2/2)", "Daily volume >20k", "Buy signals after volume filter"] if c in result["diagnostics"].columns]
                 if trigger_cols:
                     st.dataframe(result["diagnostics"][trigger_cols], use_container_width=True, hide_index=True)
+            if not result.get("execution_summary", pd.DataFrame()).empty:
+                st.markdown("### ETF-wise trade execution count")
+                st.caption("Har completed trade ek INITIAL BUY se shuru hokar 4% target par full SELL tak count hota hai. 5% dip buys alag executions hain, completed trades nahi. Holding days calendar days mein hain.")
+                st.dataframe(result["execution_summary"].style.format({"Realised P&L (₹)": "₹{:,.2f}"}), use_container_width=True, hide_index=True)
             if not result["daily"].empty:
                 chart = result["daily"].set_index("Date")[["Portfolio Value (₹)"]]
                 st.markdown("### Portfolio value over time")
