@@ -9,7 +9,7 @@ except ImportError:
     st_searchbox = None
     LIVE_SEARCHBOX_AVAILABLE = False
 
-# Keep Streamlit APIs unmodified; monkey-patching st.write can expose internal DeltaGenerator objects.
+# Streamlit APIs are left unmodified; no st.write monkey-patching is used.
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -1003,7 +1003,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             hist["MACD"] = ema12 - ema26
             hist["MACD_SIGNAL"] = hist["MACD"].ewm(span=9, adjust=False).mean()
             # Flexible strategy: four independent conditions; at least two must pass.
-            # 1) RSI >35, 2) MACD bullish, 3) ETF close above its 20DMA,
+            # 1) RSI >35, 2) MACD bullish, 3) ETF close above its own 20DMA,
             # 4) broad market proxy (NIFTYBEES) above its own 20DMA.
             rsi_ok = hist["RSI"] > 35
             macd_bullish = hist["MACD"] > hist["MACD_SIGNAL"]
@@ -1028,7 +1028,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             diagnostics.append({"ETF": ticker, "Rows": len(hist),
                                 "RSI >35": int(rsi_ok.sum()),
                                 "MACD bullish": int(macd_bullish.sum()),
-                                "Price above 20DMA": int(price_above_20dma.sum()),
+                                "ETF >20DMA": int(price_above_20dma.sum()),
                                 "NIFTYBEES above 20DMA": int(market_ok.sum()),
                                 "Days with 2+ conditions": int((conditions_passed >= 2).sum()),
                                 "Daily volume >20k": int(daily_volume_ok.sum()),
@@ -1462,7 +1462,7 @@ with etf_algo_tab:
     strategy_mode = "Flexible (2 of 4)"
     st.info(
         "Active Buy Strategy: Flexible — a Buy signal is generated when at least 2 of these 4 conditions pass: "
-        "RSI >35; MACD line above Signal Line; ETF close above its 20DMA; "
+        "RSI >35; MACD line above Signal Line; ETF close above its own 20DMA; "
         "NIFTYBEES close above its 20DMA (broad-market trend proxy)."
     )
     date_col1, date_col2, capital_col = st.columns(3)
@@ -1479,7 +1479,7 @@ with etf_algo_tab:
         "- Flexible entry: at least 2 of 4 conditions must pass on the same session.",
         "- Condition 1: RSI (14) greater than 35.",
         "- Condition 2: MACD line above its Signal Line.",
-        "- Condition 3: ETF closing price above its 20-session moving average (20DMA).",
+        "- Condition 3: Price closing above its 20-session moving average (20DMA).",
         "- Condition 4: NIFTYBEES closing price above its 20DMA, used as a broad-market trend proxy.",
         "- Additional mandatory liquidity filter: current day's traded volume must be greater than 20,000 units.",
         "- Averaging starts at ₹500 when price falls 5% below the previous buy price, up to four dip buys; its running amount also compounds.",
@@ -1518,6 +1518,12 @@ with etf_algo_tab:
             k2.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
             k3.metric("Total return", f"{result['total_return']*100:.2f}%")
             k4.metric("Realised P&L", f"₹{result['realised_pnl']:,.0f}")
+            if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
+                st.markdown("### Condition trigger counts")
+                st.caption("Each count is the number of historical trading sessions on which that individual condition was true, shown ETF-wise. These are condition triggers, not completed buy orders.")
+                trigger_cols = [c for c in ["ETF", "Rows", "RSI >35", "MACD bullish", "ETF >20DMA", "NIFTYBEES above 20DMA", "Days with 2+ conditions", "Daily volume >20k", "Buy signals after volume filter"] if c in result["diagnostics"].columns]
+                if trigger_cols:
+                    st.dataframe(result["diagnostics"][trigger_cols], use_container_width=True, hide_index=True)
             if not result["daily"].empty:
                 chart = result["daily"].set_index("Date")[["Portfolio Value (₹)"]]
                 st.markdown("### Portfolio value over time")
