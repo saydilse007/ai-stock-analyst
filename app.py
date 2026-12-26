@@ -986,9 +986,9 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             # Current day's traded units, not 20-session average volume.
             daily_volume_ok = hist["Volume"] > 20000
             # Step 1: detect a confirmed RSI recovery event. RSI must have
-            # touched <=32 in the prior 3 completed sessions, then reach 35-45
+            # touched <=32 in the prior 20 completed sessions, then reach 35-45
             # and be rising versus the immediately preceding session.
-            recent_rsi_low = hist["RSI"].shift(1).rolling(3, min_periods=1).min()
+            recent_rsi_low = hist["RSI"].shift(1).rolling(20, min_periods=1).min()
             rsi_bullish = hist["RSI"] > hist["RSI"].shift(1)
             rsi_recovered = hist["RSI"].between(35, 45) & (recent_rsi_low <= 32) & rsi_bullish
 
@@ -997,10 +997,10 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             # RSI need not still be 35-45 on the later DMA-entry day; the
             # recovery event must have occurred within this active window.
             recovery_window = rsi_recovered.rolling(4, min_periods=1).max().astype(bool)
-            ma_setup = (close < hist["SMA20"]) & (close > hist["SMA50"])
+            ma_setup = close < hist["SMA20"]  # 50DMA filter removed as requested
             hist["BUY_SIGNAL"] = ma_setup & recovery_window & rsi_bullish & daily_volume_ok
             hist["BUY_REASON"] = (
-                "Pullback setup: close below 20DMA but above 50DMA; "
+                "Pullback setup: close below 20DMA (50DMA filter removed); "
                 "RSI previously touched <=32 and then recovered to 35-45; "
                 "DMA setup occurs on recovery day or within next 3 trading sessions; "
                 "RSI rising on entry day and today's volume >20,000 units"
@@ -1009,16 +1009,15 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             diagnostics.append({"ETF": ticker, "First available date": pd.Timestamp(hist.index.min()).date(),
                                 "Last available date": pd.Timestamp(hist.index.max()).date(), "Rows": len(hist),
                                 "Close below 20DMA": int((close < hist["SMA20"]).sum()),
-                                "Close above 50DMA": int((close > hist["SMA50"]).sum()),
-                                "Both DMA conditions": int(ma_setup.sum()),
+                                "20DMA condition (close below)": int(ma_setup.sum()),
                                 "RSI 35-45": int(hist["RSI"].between(35, 45).sum()),
-                                "RSI <=32 in prior 3 sessions": int((recent_rsi_low <= 32).sum()),
+                                "RSI <=32 in prior 20 sessions": int((recent_rsi_low <= 32).sum()),
                                 "RSI recovery condition": int(rsi_recovered.sum()),
                                 "RSI recovery active (4-session window)": int(recovery_window.sum()),
                                 "RSI rising": int(rsi_bullish.sum()),
-                                "DMA + RSI recovery (same day)": int((ma_setup & rsi_recovered).sum()),
-                                "DMA + recovery window": int((ma_setup & recovery_window).sum()),
-                                "DMA + recovery window + rising": int((ma_setup & recovery_window & rsi_bullish).sum()),
+                                "20DMA + RSI recovery (same day)": int((ma_setup & rsi_recovered).sum()),
+                                "20DMA + recovery window": int((ma_setup & recovery_window).sum()),
+                                "20DMA + recovery window + rising": int((ma_setup & recovery_window & rsi_bullish).sum()),
                                 "Daily volume >20k": int(daily_volume_ok.sum()),
                                 "All conditions / Buy signals": int(hist["BUY_SIGNAL"].sum()),
                                 "Status": "OK"})
@@ -1412,10 +1411,10 @@ with etf_algo_tab:
         max_selections=40,
         help="Select only ETFs you may later approve for the live strategy. Liquid ETFs are excluded from this initial selector."
     )
-    strategy_mode = "RSI Recovery Pullback (20DMA/50DMA)"
+    strategy_mode = "RSI Recovery Pullback (20DMA only)"
     st.info(
-        "Active Buy Strategy: Price below 20DMA but above 50DMA; "
-        "RSI touched 32 or below within the previous 3 completed sessions, has recovered "
+        "Active Buy Strategy: Price below 20DMA; 50DMA filter removed; "
+        "RSI touched 32 or below within the previous 20 completed sessions, has recovered "
         "to 35-45 and is rising versus the previous session; today's traded volume must be above 20,000 units. "
         "The old Strict Buy conditions have been removed."
     )
@@ -1430,8 +1429,8 @@ with etf_algo_tab:
     st.markdown("**Rules used in this preliminary test**")
     st.markdown("\n".join([
         "- Initial simulated buy: ₹3,000 per ETF when the revised entry conditions pass.",
-        "- Price must be below 20DMA and above 50DMA.",
-        "- RSI must have touched 32 or below within the previous 3 completed sessions; current RSI must be 35-45 and higher than the previous session.",
+        "- Price must be below 20DMA; no 50DMA filter is applied.",
+        "- RSI must have touched 32 or below within the previous 20 completed sessions; current RSI must be 35-45 and higher than the previous session.",
         "- Current day's traded volume must be greater than 20,000 units (not 20-day average volume).",
         "- Old Strict Buy conditions have been removed.",
         "- Averaging: ₹500 when price falls 5% below the previous buy price, up to four dip buys.",
