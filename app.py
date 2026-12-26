@@ -917,7 +917,150 @@ def analyse_crypto_inr(usd_pair):
         return data
 
 
-overview_tab, stocks_tab, etfs_tab, crypto_tab = st.tabs(["Overview", "Stocks", "ETFs", "Crypto"])
+# ETF Algo Backtesting: historical simulation only; this module never sends broker orders.
+def _etf_rsi(close, period=14):
+    delta = close.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1/period, adjust=False, min_periods=period).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1/period, adjust=False, min_periods=period).mean()
+    rs = gain / loss.replace(0, np.nan)
+    return 100 - (100 / (1 + rs))
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000):
+    """Simulate strict-signal entries, four 5%-step averaging buys and +5% full exits."""
+    if not symbols:
+        return {"error": "Select at least one ETF."}
+    tickers = [str(x) for x in symbols]
+    raw = yf.download(tickers=tickers, start=start_date, end=end_date, auto_adjust=True,
+                      group_by="ticker", progress=False, threads=True, timeout=25)
+    if raw is None or raw.empty:
+        return {"error": "Historical price data was unavailable for the selected ETFs."}
+
+    frames = {}
+    for ticker in tickers:
+        try:
+            if isinstance(raw.columns, pd.MultiIndex):
+                available = raw.columns.get_level_values(0)
+                if ticker not in available:
+                    continue
+                hist = raw[ticker].copy()
+            else:
+                if len(tickers) != 1:
+                    continue
+                hist = raw.copy()
+            needed = {"Close", "High", "Low", "Volume"}
+            if not needed.issubset(set(hist.columns)):
+                continue
+            hist = hist.dropna(subset=["Close", "Volume"]).copy()
+            if len(hist) < 35:
+                continue
+            close = hist["Close"].astype(float)
+            delta = close.diff()
+            gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+            loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+            rs = gain / loss.replace(0, np.nan)
+            hist["RSI"] = 100 - (100 / (1 + rs))
+            ema12 = close.ewm(span=12, adjust=False).mean()
+            ema26 = close.ewm(span=26, adjust=False).mean()
+            hist["MACD"] = ema12 - ema26
+            hist["MACD_SIGNAL"] = hist["MACD"].ewm(span=9, adjust=False).mean()
+            hist["SMA20"] = close.rolling(20).mean()
+            hist["AVG_VOL20"] = hist["Volume"].rolling(20).mean()
+            hist["BUY_SIGNAL"] = ((hist["RSI"].between(45, 65)) &
+                                   (hist["MACD"] > hist["MACD_SIGNAL"]) &
+                                   (close > hist["SMA20"]) &
+                                   (hist["AVG_VOL20"] > 50000))
+            frames[ticker] = hist
+        except Exception:
+            continue
+
+    if not frames:
+        return {"error": "No selected ETF returned enough usable history. Check symbols and date range."}
+
+    all_dates = sorted(set().union(*(set(df.index) for df in frames.values())))
+    cash = float(starting_capital)
+    positions = {ticker: {"units": 0.0, "cost": 0.0, "last_buy": None, "dip_count": 0,
+                          "next_dip_amount": 500.0, "buy_count": 0} for ticker in frames}
+    trades, daily = [], []
+    for day in all_dates:
+        # Exit first, then consider new entries/dip purchases on this close.
+        for ticker, hist in frames.items():
+            if day not in hist.index:
+                continue
+            row = hist.loc[day]
+            price = safe_num(row.get("Close"))
+            if price is None or price <= 0:
+                continue
+            pos = positions[ticker]
+            exited_today = False
+            if pos["units"] > 0:
+                avg_cost = pos["cost"] / pos["units"]
+                if price >= avg_cost * 1.05:
+                    proceeds = pos["units"] * price
+                    pnl = proceeds - pos["cost"]
+                    cash += proceeds
+                    trades.append({"Date": day, "ETF": ticker, "Action": "SELL ALL (5% target)",
+                                   "Price (₹)": price, "Units": pos["units"], "Amount (₹)": proceeds,
+                                   "Realised P&L (₹)": pnl, "Reason": "Price reached 5% above weighted average cost"})
+                    positions[ticker] = {"units": 0.0, "cost": 0.0, "last_buy": None, "dip_count": 0,
+                                         "next_dip_amount": 500.0, "buy_count": 0}
+                    pos = positions[ticker]
+                    exited_today = True
+            if exited_today:
+                continue
+            if pos["units"] > 0 and pos["dip_count"] < 4 and pos["last_buy"] is not None:
+                if price <= pos["last_buy"] * 0.95:
+                    amount = min(pos["next_dip_amount"], cash)
+                    units = amount / price if amount > 0 else 0
+                    if units > 0:
+                        cash -= amount; pos["units"] += units; pos["cost"] += amount
+                        pos["last_buy"] = price; pos["dip_count"] += 1; pos["buy_count"] += 1
+                        trades.append({"Date": day, "ETF": ticker, "Action": f"DIP BUY {pos['dip_count']}/4",
+                                       "Price (₹)": price, "Units": units, "Amount (₹)": amount,
+                                       "Realised P&L (₹)": 0.0, "Reason": "5% below previous buy price"})
+            elif pos["units"] == 0 and bool(row.get("BUY_SIGNAL", False)):
+                amount = min(3000.0, cash)
+                units = amount / price if amount > 0 else 0
+                if units > 0:
+                    cash -= amount; pos["units"] = units; pos["cost"] = amount
+                    pos["last_buy"] = price; pos["buy_count"] = 1; pos["dip_count"] = 0
+                    trades.append({"Date": day, "ETF": ticker, "Action": "INITIAL BUY", "Price (₹)": price,
+                                   "Units": units, "Amount (₹)": amount, "Realised P&L (₹)": 0.0,
+                                   "Reason": "Strict Buy: RSI 45–65, MACD bullish, close above SMA20, 20-day avg volume >50,000"})
+        market_value = 0.0
+        for ticker, hist in frames.items():
+            pos = positions[ticker]
+            if pos["units"] <= 0:
+                continue
+            prior = hist.loc[:day, "Close"].dropna()
+            if not prior.empty:
+                market_value += pos["units"] * float(prior.iloc[-1])
+        daily.append({"Date": day, "Cash (₹)": cash, "Holdings (₹)": market_value,
+                      "Portfolio Value (₹)": cash + market_value})
+
+    open_rows = []
+    for ticker, pos in positions.items():
+        if pos["units"] > 0:
+            hist = frames[ticker]
+            last_price = float(hist["Close"].dropna().iloc[-1])
+            avg_cost = pos["cost"] / pos["units"]
+            open_rows.append({"ETF": ticker, "Units": pos["units"], "Average Cost (₹)": avg_cost,
+                              "Last Close (₹)": last_price, "Unrealised P&L (₹)": pos["units"] * last_price - pos["cost"],
+                              "Dip Buys Used": pos["dip_count"]})
+    trade_df = pd.DataFrame(trades)
+    daily_df = pd.DataFrame(daily)
+    open_df = pd.DataFrame(open_rows)
+    final_value = float(daily_df["Portfolio Value (₹)"].iloc[-1]) if not daily_df.empty else cash
+    realised = float(trade_df.loc[trade_df["Action"].str.startswith("SELL"), "Realised P&L (₹)"].sum()) if not trade_df.empty else 0.0
+    return {"trades": trade_df, "daily": daily_df, "open": open_df, "cash": cash,
+            "starting_capital": float(starting_capital), "final_value": final_value,
+            "total_return": (final_value / starting_capital - 1) if starting_capital else 0.0,
+            "realised_pnl": realised, "symbols_requested": len(tickers), "symbols_tested": len(frames),
+            "data_start": min(df.index.min() for df in frames.values()),
+            "data_end": max(df.index.max() for df in frames.values())}
+
+
+overview_tab, stocks_tab, etfs_tab, crypto_tab, etf_algo_tab = st.tabs(["Overview", "Stocks", "ETFs", "Crypto", "ETF Algo Trading"] )
 with overview_tab:
     st.markdown("## 🚀 Indian Market – Early Rally Scanner")
     st.caption("V25 scans NSE EQ-listed stocks for early momentum before a large price extension, and separately lists confirmed rallies.")
@@ -1201,6 +1344,79 @@ with etfs_tab:
                     st.error(f"ETF data could not be loaded: {ex}")
     else:
         st.markdown("<div class='section-card'><b>Indian ETF directory</b><p>Search by ticker, fund house or index. Includes broad-market, bank, IT, pharma, auto, PSU, gold, silver, international and factor ETFs. Newly listed or thinly indexed ETFs may not appear until the data provider indexes them.</p></div>", unsafe_allow_html=True)
+
+with etf_algo_tab:
+    st.markdown("## 🤖 ETF Algo Trading — Historical Backtesting")
+    st.caption("Phase 1: historical simulation only. No broker connection, no live orders and no automatic trading.")
+    st.warning("This first backtest implements the agreed entry, averaging and profit-exit rules. It does not yet include underlying-index confirmation, brokerage/taxes, monthly profit compounding or MAPS integration; results are therefore preliminary and should not be treated as expected returns.")
+    eligible_options = [(name, symbol) for name, symbol in INDIAN_ETF_DIRECTORY
+                        if symbol not in {"LIQUIDBEES.NS"}]
+    symbol_to_name = {symbol: name for name, symbol in eligible_options}
+    selected_symbols = st.multiselect(
+        "Choose ETFs to test (NSE-listed only)",
+        options=list(symbol_to_name.keys()),
+        default=[x for x in ["NIFTYBEES.NS", "BANKBEES.NS", "ITBEES.NS", "JUNIORBEES.NS", "SBINIFTY50.NS"] if x in symbol_to_name],
+        format_func=lambda x: f"{symbol_to_name.get(x, x)} ({x.replace('.NS','')})",
+        max_selections=40,
+        help="Select only ETFs you may later approve for the live strategy. Liquid ETFs are excluded from this initial selector."
+    )
+    date_col1, date_col2, capital_col = st.columns(3)
+    with date_col1:
+        bt_start = st.date_input("Backtest start date", value=datetime(2023, 1, 1).date(), key="etf_bt_start")
+    with date_col2:
+        bt_end = st.date_input("Backtest end date", value=datetime.now().date(), key="etf_bt_end")
+    with capital_col:
+        bt_capital = st.number_input("Starting capital (₹)", min_value=10000, max_value=10000000,
+                                     value=200000, step=10000, key="etf_bt_capital")
+    st.markdown("**Rules used in this preliminary test**")
+    st.markdown("\n".join([
+        "- Initial simulated buy: ₹3,000 per ETF when all strict entry conditions pass.",
+        "- Strict entry: RSI 45–65, MACD above signal line, close above 20-day SMA, and 20-session average volume above 50,000 units.",
+        "- Averaging: ₹500 when price falls 5% below the previous buy price, up to four dip buys.",
+        "- Exit: sell the full simulated holding when price reaches 5% above weighted average cost.",
+        "- Shared cash balance: simulated purchases cannot exceed available cash."
+    ]))
+    if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
+        if bt_start >= bt_end:
+            st.error("Start date must be earlier than end date.")
+        elif not selected_symbols:
+            st.error("Please select at least one ETF.")
+        else:
+            with st.spinner("Downloading historical ETF data and simulating the strategy..."):
+                try:
+                    result = run_etf_algo_backtest(tuple(selected_symbols), bt_start.isoformat(), bt_end.isoformat(), bt_capital)
+                    st.session_state["etf_algo_backtest_result"] = result
+                except Exception as exc:
+                    st.session_state["etf_algo_backtest_result"] = {"error": str(exc)}
+    result = st.session_state.get("etf_algo_backtest_result")
+    if result:
+        if result.get("error"):
+            st.error(result["error"])
+        else:
+            st.caption(f"Data window: {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs requested: {result['symbols_requested']} · ETFs with usable history: {result['symbols_tested']}")
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
+            k2.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
+            k3.metric("Total return", f"{result['total_return']*100:.2f}%")
+            k4.metric("Realised P&L", f"₹{result['realised_pnl']:,.0f}")
+            if not result["daily"].empty:
+                chart = result["daily"].set_index("Date")[["Portfolio Value (₹)"]]
+                st.markdown("### Portfolio value over time")
+                st.line_chart(chart, height=260)
+            if not result["open"].empty:
+                st.markdown("### Open simulated positions")
+                st.dataframe(result["open"].style.format({"Units":"{:.4f}", "Average Cost (₹)":"₹{:,.2f}", "Last Close (₹)":"₹{:,.2f}", "Unrealised P&L (₹)":"₹{:,.2f}"}), use_container_width=True, hide_index=True)
+            else:
+                st.info("No open simulated positions at the end of this test period.")
+            st.markdown("### Simulated transaction log")
+            if not result["trades"].empty:
+                st.dataframe(result["trades"].style.format({"Price (₹)":"₹{:,.2f}", "Units":"{:.4f}", "Amount (₹)":"₹{:,.2f}", "Realised P&L (₹)":"₹{:,.2f}"}), use_container_width=True, hide_index=True)
+                st.download_button("Download backtest transactions (CSV)", result["trades"].to_csv(index=False).encode("utf-8"), "etf_algo_backtest_trades.csv", "text/csv", key="download_etf_algo_trades")
+            else:
+                st.info("No simulated trades occurred. This may mean the strict conditions were not met during the selected period or data was incomplete.")
+            st.caption("Important: This is a simplified historical simulation using daily closing prices. It does not model intraday execution, bid–ask spread, slippage, brokerage, taxes, corporate actions beyond adjusted prices, or monthly compounding. Historical results do not predict future performance.")
+    else:
+        st.info("Choose ETFs and a historical date range, then run the backtest. The system will only simulate trades; it will not place real orders.")
 
 with crypto_tab:
     st.markdown("## Crypto research")
