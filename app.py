@@ -1005,7 +1005,8 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                 "today's volume >20,000 units"
             )
             frames[ticker] = hist
-            diagnostics.append({"ETF": ticker, "Rows": len(hist),
+            diagnostics.append({"ETF": ticker, "First available date": pd.Timestamp(hist.index.min()).date(),
+                                "Last available date": pd.Timestamp(hist.index.max()).date(), "Rows": len(hist),
                                 "Close below 20DMA": int((close < hist["SMA20"]).sum()),
                                 "Close above 50DMA": int((close > hist["SMA50"]).sum()),
                                 "RSI 35-45": int(hist["RSI"].between(35, 45).sum()),
@@ -1392,7 +1393,7 @@ with etfs_tab:
 with etf_algo_tab:
     st.markdown("## 🤖 ETF Algo Trading — Historical Backtesting")
     st.caption("Phase 1: historical simulation only. No broker connection, no live orders and no automatic trading.")
-    st.warning("Historical simulation only. Underlying-index confirmation, brokerage/taxes, monthly profit compounding and MAPS integration are not included; results are preliminary and are not expected returns.")
+    st.warning("Each ETF is tested from its own first available Yahoo Finance daily record within your selected date window (newly listed ETFs are not forced to start in 2023). Underlying-index confirmation, brokerage/taxes, monthly profit compounding and MAPS integration are not included; results are preliminary and are not expected returns.")
     eligible_options = [(name, symbol) for name, symbol in INDIAN_ETF_DIRECTORY
                         if symbol not in {"LIQUIDBEES.NS"}]
     symbol_to_name = {symbol: name for name, symbol in eligible_options}
@@ -1451,14 +1452,19 @@ with etf_algo_tab:
                 st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
         else:
             st.caption(f"Strategy: {strategy_mode} · Data window: {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs requested: {result['symbols_requested']} · ETFs with usable history: {result['symbols_tested']}")
+            # Put the key portfolio outcome immediately below the run summary,
+            # before the diagnostics table, so it is visible without scrolling.
+            st.markdown("### Portfolio result")
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
+            k2.metric("Total return", f"{result['total_return']*100:.2f}%")
+            k3.metric("Realised P&L", f"₹{result['realised_pnl']:,.0f}")
+            k4.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
+            if not result["daily"].empty:
+                st.caption(f"Latest portfolio valuation date: {pd.Timestamp(result['daily']['Date'].iloc[-1]).date()} · Includes cash plus marked-to-market ETF holdings.")
             if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
                 with st.expander("Why are there zero trades? — ETF-wise diagnostics", expanded=result["trades"].empty):
                     st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
-            k2.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
-            k3.metric("Total return", f"{result['total_return']*100:.2f}%")
-            k4.metric("Realised P&L", f"₹{result['realised_pnl']:,.0f}")
             if not result["daily"].empty:
                 chart = result["daily"].set_index("Date")[["Portfolio Value (₹)"]]
                 st.markdown("### Portfolio value over time")
