@@ -1,6 +1,13 @@
 
 import streamlit as st
-from streamlit_searchbox import st_searchbox
+try:
+    from streamlit_searchbox import st_searchbox
+    LIVE_SEARCHBOX_AVAILABLE = True
+except ImportError:
+    # Keep the app running if the deployment has not installed the optional
+    # type-ahead component yet. requirements.txt in this release installs it.
+    st_searchbox = None
+    LIVE_SEARCHBOX_AVAILABLE = False
 
 # Suppress literal missing-value placeholders from any Streamlit write call.
 _original_st_write = st.write
@@ -675,20 +682,29 @@ def render_live_search(label, placeholder, key, asset_type="stock"):
         matches = _lookup_instruments_cached(searchterm, market, asset_type)
         return [item["label"] for item in matches]
 
-    selected_label = st_searchbox(
-        _suggest,
-        key=f"{key}_live_search",
-        label=label,
-        placeholder=placeholder,
-        clear_on_submit=False,
-        debounce=250,
-    )
-    if not selected_label:
+    if LIVE_SEARCHBOX_AVAILABLE:
+        selected_label = st_searchbox(
+            _suggest,
+            key=f"{key}_live_search",
+            label=label,
+            placeholder=placeholder,
+            clear_on_submit=False,
+            debounce=250,
+        )
+        if not selected_label:
+            return None
+        query = str(selected_label).split(" · ", 1)[0]
+        matches = _lookup_instruments_cached(query, market, asset_type)
+        return next((item for item in matches if item["label"] == selected_label), None)
+    # Fallback prevents ModuleNotFoundError on deployments missing the package.
+    # Suggestions are shown live as the user types via the standard select box.
+    query = st.text_input(label, placeholder=placeholder, key=f"{key}_live_search_fallback")
+    matches = _lookup_instruments_cached(query, market, asset_type) if query.strip() else []
+    if not matches:
         return None
-    # Re-resolve the chosen label to its complete instrument record.
-    query = str(selected_label).split(" · ", 1)[0]
-    matches = _lookup_instruments_cached(query, market, asset_type)
-    return next((item for item in matches if item["label"] == selected_label), None)
+    labels = [item["label"] for item in matches]
+    chosen = st.selectbox("Matching instruments", labels, key=f"{key}_live_search_matches")
+    return next((item for item in matches if item["label"] == chosen), None)
 
 
 def analyse(symbol):
@@ -927,8 +943,8 @@ def _etf_rsi(close, period=14):
     return 100 - (100 / (1 + rs))
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000, strategy_mode="Strict"):
-    """Simulate selected ETF entry strategy, four 5%-step averaging buys and +4% full exits."""
+def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000, strategy_mode="MACD + RSI Recovery"):
+    """Simulate MACD + RSI recovery entries, four 5%-step averaging buys and +4% full exits."""
     if not symbols:
         return {"error": "Select at least one ETF."}
     tickers = [str(x) for x in symbols]
@@ -980,42 +996,34 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             ema26 = close.ewm(span=26, adjust=False).mean()
             hist["MACD"] = ema12 - ema26
             hist["MACD_SIGNAL"] = hist["MACD"].ewm(span=9, adjust=False).mean()
-            hist["SMA20"] = close.rolling(20).mean()
-            hist["SMA50"] = close.rolling(50).mean()
-            hist["EMA20"] = close.ewm(span=20, adjust=False).mean()
-            # Current day's traded units, not 20-session average volume.
-            daily_volume_ok = hist["Volume"] > 20000
-            # Replace the former RSI<=32-in-20-days trigger with a bullish
-            # MACD crossover in the previous 20 completed sessions. The MACD
-            # line must still be above its signal line on the entry day.
+            # MACD replaces the old first price-vs-20DMA condition. A bullish
+            # MACD setup means MACD line is above its signal line.
             macd_bullish = hist["MACD"] > hist["MACD_SIGNAL"]
-            macd_cross_up = macd_bullish & (hist["MACD"].shift(1) <= hist["MACD_SIGNAL"].shift(1))
-            macd_cross_recent = macd_cross_up.shift(1).rolling(20, min_periods=1).max().fillna(0).astype(bool)
-            rsi_bullish = hist["RSI"] > hist["RSI"].shift(1)
-            rsi_in_entry_zone = hist["RSI"].between(35, 45)
-            ma_setup = close < hist["SMA20"]  # 50DMA filter removed as requested
-            hist["BUY_SIGNAL"] = (ma_setup & macd_cross_recent & macd_bullish
-                                  & rsi_in_entry_zone & rsi_bullish & daily_volume_ok)
+            daily_volume_ok = hist["Volume"] > 20000
+            # RSI must have dipped to <=32 at least once in the previous
+            # 20 completed sessions, then recover into 35-40 and be rising.
+            prior_rsi_low = hist["RSI"].shift(1).rolling(20, min_periods=20).min()
+            rsi_bullish = ((hist["RSI"] > hist["RSI"].shift(1)) &
+                           (hist["RSI"] > hist["RSI"].shift(3)))
+            hist["BUY_SIGNAL"] = (
+                macd_bullish &
+                hist["RSI"].between(35, 40) &
+                (prior_rsi_low < 32) &
+                rsi_bullish &
+                daily_volume_ok
+            )
             hist["BUY_REASON"] = (
-                "Pullback setup: close below 20DMA (50DMA filter removed); "
-                "bullish MACD crossover within previous 20 completed sessions and MACD remains above signal; "
-                "RSI is 35-45 and rising on entry day; today's volume >20,000 units"
+                "MACD above signal line; RSI dipped below 32 in prior 20 sessions, "
+                "now 35-40 and rising; today's volume >20,000 units"
             )
             frames[ticker] = hist
-            diagnostics.append({"ETF": ticker, "First available date": pd.Timestamp(hist.index.min()).date(),
-                                "Last available date": pd.Timestamp(hist.index.max()).date(), "Rows": len(hist),
-                                "Close below 20DMA": int((close < hist["SMA20"]).sum()),
-                                "20DMA condition (close below)": int(ma_setup.sum()),
-                                "RSI 35-45": int(hist["RSI"].between(35, 45).sum()),
-                                "MACD bullish crossover (previous 20 sessions)": int(macd_cross_recent.sum()),
-                                "MACD currently above signal": int(macd_bullish.sum()),
-                                "RSI 35-45": int(rsi_in_entry_zone.sum()),
+            diagnostics.append({"ETF": ticker, "Rows": len(hist),
+                                "MACD bullish": int(macd_bullish.sum()),
+                                "RSI 35-40": int(hist["RSI"].between(35, 40).sum()),
+                                "Prior RSI <32 (20 sessions)": int((prior_rsi_low < 32).sum()),
                                 "RSI rising": int(rsi_bullish.sum()),
-                                "20DMA + recent MACD crossover": int((ma_setup & macd_cross_recent).sum()),
-                                "20DMA + MACD crossover + bullish MACD": int((ma_setup & macd_cross_recent & macd_bullish).sum()),
-                                "20DMA + MACD + RSI zone/rising": int((ma_setup & macd_cross_recent & macd_bullish & rsi_in_entry_zone & rsi_bullish).sum()),
                                 "Daily volume >20k": int(daily_volume_ok.sum()),
-                                "All conditions / Buy signals": int(hist["BUY_SIGNAL"].sum()),
+                                "Buy signals": int(hist["BUY_SIGNAL"].sum()),
                                 "Status": "OK"})
         except Exception as exc:
             diagnostics.append({"ETF": ticker, "Rows": 0, "Buy signals": 0, "Status": f"Processing error: {str(exc)[:120]}"})
@@ -1395,7 +1403,7 @@ with etfs_tab:
 with etf_algo_tab:
     st.markdown("## 🤖 ETF Algo Trading — Historical Backtesting")
     st.caption("Phase 1: historical simulation only. No broker connection, no live orders and no automatic trading.")
-    st.warning("Each ETF is tested from its own first available Yahoo Finance daily record within your selected date window (newly listed ETFs are not forced to start in 2023). Underlying-index confirmation, brokerage/taxes, monthly profit compounding and MAPS integration are not included; results are preliminary and are not expected returns.")
+    st.warning("Historical simulation only. Underlying-index confirmation, brokerage/taxes, monthly profit compounding and MAPS integration are not included; results are preliminary and are not expected returns.")
     eligible_options = [(name, symbol) for name, symbol in INDIAN_ETF_DIRECTORY
                         if symbol not in {"LIQUIDBEES.NS"}]
     symbol_to_name = {symbol: name for name, symbol in eligible_options}
@@ -1407,12 +1415,12 @@ with etf_algo_tab:
         max_selections=40,
         help="Select only ETFs you may later approve for the live strategy. Liquid ETFs are excluded from this initial selector."
     )
-    strategy_mode = "MACD Pullback (20DMA only)"
+    strategy_mode = "MACD + RSI Recovery"
     st.info(
-        "Active Buy Strategy: Price below 20DMA; 50DMA filter removed; "
-        "bullish MACD crossover within the previous 20 completed sessions and MACD remains above its signal line; "
-        "RSI must be 35-45 and rising versus the previous session; today's traded volume must be above 20,000 units. "
-        "The old Strict Buy conditions have been removed."
+        "Active Buy Strategy: MACD line above its signal line; RSI went below 32 "
+        "at least once in the previous 20 completed sessions, has recovered to 35-40 "
+        "and is rising; today's traded volume must be above 20,000 units. "
+        "Both 20DMA and 50DMA filters have been removed."
     )
     date_col1, date_col2, capital_col = st.columns(3)
     with date_col1:
@@ -1425,9 +1433,8 @@ with etf_algo_tab:
     st.markdown("**Rules used in this preliminary test**")
     st.markdown("\n".join([
         "- Initial simulated buy: ₹3,000 per ETF when the revised entry conditions pass.",
-        "- Price must be below 20DMA; no 50DMA filter is applied.",
-        "- MACD line must have crossed above its signal line within the previous 20 completed sessions and remain above it on the entry day.",
-        "- Current RSI must be 35-45 and higher than the previous session.",
+        "- MACD line must be above its signal line (bullish MACD); no 20DMA or 50DMA filter.",
+        "- RSI must have gone strictly below 32 at least once in the previous 20 completed sessions; current RSI must be 35-40 and rising.",
         "- Current day's traded volume must be greater than 20,000 units (not 20-day average volume).",
         "- Old Strict Buy conditions have been removed.",
         "- Averaging: ₹500 when price falls 5% below the previous buy price, up to four dip buys.",
@@ -1455,19 +1462,14 @@ with etf_algo_tab:
                 st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
         else:
             st.caption(f"Strategy: {strategy_mode} · Data window: {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs requested: {result['symbols_requested']} · ETFs with usable history: {result['symbols_tested']}")
-            # Put the key portfolio outcome immediately below the run summary,
-            # before the diagnostics table, so it is visible without scrolling.
-            st.markdown("### Portfolio result")
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
-            k2.metric("Total return", f"{result['total_return']*100:.2f}%")
-            k3.metric("Realised P&L", f"₹{result['realised_pnl']:,.0f}")
-            k4.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
-            if not result["daily"].empty:
-                st.caption(f"Latest portfolio valuation date: {pd.Timestamp(result['daily']['Date'].iloc[-1]).date()} · Includes cash plus marked-to-market ETF holdings.")
             if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
                 with st.expander("Why are there zero trades? — ETF-wise diagnostics", expanded=result["trades"].empty):
                     st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
+            k2.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
+            k3.metric("Total return", f"{result['total_return']*100:.2f}%")
+            k4.metric("Realised P&L", f"₹{result['realised_pnl']:,.0f}")
             if not result["daily"].empty:
                 chart = result["daily"].set_index("Date")[["Portfolio Value (₹)"]]
                 st.markdown("### Portfolio value over time")
