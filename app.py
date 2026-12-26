@@ -926,8 +926,8 @@ def _etf_rsi(close, period=14):
     return 100 - (100 / (1 + rs))
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000):
-    """Simulate strict-signal entries, four 5%-step averaging buys and +5% full exits."""
+def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000, strategy_mode="Strict"):
+    """Simulate selected ETF entry strategy, four 5%-step averaging buys and +5% full exits."""
     if not symbols:
         return {"error": "Select at least one ETF."}
     tickers = [str(x) for x in symbols]
@@ -965,11 +965,19 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             hist["MACD"] = ema12 - ema26
             hist["MACD_SIGNAL"] = hist["MACD"].ewm(span=9, adjust=False).mean()
             hist["SMA20"] = close.rolling(20).mean()
+            hist["EMA20"] = close.ewm(span=20, adjust=False).mean()
             hist["AVG_VOL20"] = hist["Volume"].rolling(20).mean()
-            hist["BUY_SIGNAL"] = ((hist["RSI"].between(45, 65)) &
-                                   (hist["MACD"] > hist["MACD_SIGNAL"]) &
-                                   (close > hist["SMA20"]) &
-                                   (hist["AVG_VOL20"] > 50000))
+            volume_ok = hist["AVG_VOL20"] > 20000
+            if strategy_mode == "EMA Dip (RSI 30–40)":
+                # Lenient dip-entry experiment: price below EMA20 and RSI in 30–40.
+                hist["BUY_SIGNAL"] = ((hist["RSI"].between(30, 40)) &
+                                       (close < hist["EMA20"]) & volume_ok)
+                hist["BUY_REASON"] = "EMA Dip: RSI 30–40, close below EMA20, 20-day avg volume >20,000"
+            else:
+                hist["BUY_SIGNAL"] = ((hist["RSI"].between(45, 65)) &
+                                       (hist["MACD"] > hist["MACD_SIGNAL"]) &
+                                       (close > hist["SMA20"]) & volume_ok)
+                hist["BUY_REASON"] = "Strict Buy: RSI 45–65, MACD bullish, close above SMA20, 20-day avg volume >20,000"
             frames[ticker] = hist
         except Exception:
             continue
@@ -1026,7 +1034,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                     pos["last_buy"] = price; pos["buy_count"] = 1; pos["dip_count"] = 0
                     trades.append({"Date": day, "ETF": ticker, "Action": "INITIAL BUY", "Price (₹)": price,
                                    "Units": units, "Amount (₹)": amount, "Realised P&L (₹)": 0.0,
-                                   "Reason": "Strict Buy: RSI 45–65, MACD bullish, close above SMA20, 20-day avg volume >50,000"})
+                                   "Reason": str(row.get("BUY_REASON", "Selected strategy buy signal"))})
         market_value = 0.0
         for ticker, hist in frames.items():
             pos = positions[ticker]
@@ -1348,7 +1356,7 @@ with etfs_tab:
 with etf_algo_tab:
     st.markdown("## 🤖 ETF Algo Trading — Historical Backtesting")
     st.caption("Phase 1: historical simulation only. No broker connection, no live orders and no automatic trading.")
-    st.warning("This first backtest implements the agreed entry, averaging and profit-exit rules. It does not yet include underlying-index confirmation, brokerage/taxes, monthly profit compounding or MAPS integration; results are therefore preliminary and should not be treated as expected returns.")
+    st.warning("Historical simulation only. Underlying-index confirmation, brokerage/taxes, monthly profit compounding and MAPS integration are not included; results are preliminary and are not expected returns.")
     eligible_options = [(name, symbol) for name, symbol in INDIAN_ETF_DIRECTORY
                         if symbol not in {"LIQUIDBEES.NS"}]
     symbol_to_name = {symbol: name for name, symbol in eligible_options}
@@ -1359,6 +1367,11 @@ with etf_algo_tab:
         format_func=lambda x: f"{symbol_to_name.get(x, x)} ({x.replace('.NS','')})",
         max_selections=40,
         help="Select only ETFs you may later approve for the live strategy. Liquid ETFs are excluded from this initial selector."
+    )
+    strategy_mode = st.selectbox(
+        "Entry strategy to backtest",
+        ["Strict", "EMA Dip (RSI 30–40)"],
+        help="Strict: RSI 45–65, bullish MACD and price above SMA20. EMA Dip: RSI 30–40 and price below EMA20. Both use the 20,000-unit volume filter."
     )
     date_col1, date_col2, capital_col = st.columns(3)
     with date_col1:
@@ -1371,7 +1384,9 @@ with etf_algo_tab:
     st.markdown("**Rules used in this preliminary test**")
     st.markdown("\n".join([
         "- Initial simulated buy: ₹3,000 per ETF when all strict entry conditions pass.",
-        "- Strict entry: RSI 45–65, MACD above signal line, close above 20-day SMA, and 20-session average volume above 50,000 units.",
+        "- Minimum liquidity: 20-session average daily volume above 20,000 units.",
+        "- Strict entry: RSI 45–65, MACD above signal line and close above 20-day SMA.",
+        "- EMA Dip experiment: close below 20-day EMA and RSI between 30–40 (30–35 is the deeper-oversold part of this range).",
         "- Averaging: ₹500 when price falls 5% below the previous buy price, up to four dip buys.",
         "- Exit: sell the full simulated holding when price reaches 5% above weighted average cost.",
         "- Shared cash balance: simulated purchases cannot exceed available cash."
@@ -1384,7 +1399,7 @@ with etf_algo_tab:
         else:
             with st.spinner("Downloading historical ETF data and simulating the strategy..."):
                 try:
-                    result = run_etf_algo_backtest(tuple(selected_symbols), bt_start.isoformat(), bt_end.isoformat(), bt_capital)
+                    result = run_etf_algo_backtest(tuple(selected_symbols), bt_start.isoformat(), bt_end.isoformat(), bt_capital, strategy_mode)
                     st.session_state["etf_algo_backtest_result"] = result
                 except Exception as exc:
                     st.session_state["etf_algo_backtest_result"] = {"error": str(exc)}
@@ -1393,7 +1408,7 @@ with etf_algo_tab:
         if result.get("error"):
             st.error(result["error"])
         else:
-            st.caption(f"Data window: {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs requested: {result['symbols_requested']} · ETFs with usable history: {result['symbols_tested']}")
+            st.caption(f"Strategy: {strategy_mode} · Data window: {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs requested: {result['symbols_requested']} · ETFs with usable history: {result['symbols_tested']}")
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
             k2.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
