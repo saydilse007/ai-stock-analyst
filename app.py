@@ -943,8 +943,8 @@ def _etf_rsi(close, period=14):
     return 100 - (100 / (1 + rs))
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000, strategy_mode="MACD + RSI Recovery"):
-    """Simulate MACD + RSI recovery entries, four 5%-step averaging buys and +4% full exits."""
+def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000, strategy_mode="Balanced (3 of 4)"):
+    """Balanced ETF strategy: enter when at least 3 of 4 technical conditions pass; four 5%-step averaging buys and +4% full exits."""
     if not symbols:
         return {"error": "Select at least one ETF."}
     tickers = [str(x) for x in symbols]
@@ -952,6 +952,22 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                       group_by="ticker", progress=False, threads=True, timeout=25)
     if raw is None or raw.empty:
         return {"error": "Historical price data was unavailable for the selected ETFs."}
+
+    # Broad-market trend proxy: NIFTYBEES close above its 20-session SMA.
+    # This is used as the fourth balanced-strategy condition (stable/bullish market).
+    market_trend = pd.Series(dtype=bool)
+    try:
+        market_raw = yf.download(tickers="NIFTYBEES.NS", start=start_date, end=end_date,
+                                 auto_adjust=True, progress=False, threads=False, timeout=25)
+        if market_raw is not None and not market_raw.empty:
+            market_close = market_raw["Close"]
+            if isinstance(market_close, pd.DataFrame):
+                market_close = market_close.iloc[:, 0]
+            market_close = pd.to_numeric(market_close, errors="coerce")
+            market_sma20 = market_close.rolling(20, min_periods=20).mean()
+            market_trend = (market_close > market_sma20).fillna(False)
+    except Exception:
+        market_trend = pd.Series(dtype=bool)
 
     frames = {}
     diagnostics = []
@@ -996,32 +1012,31 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             ema26 = close.ewm(span=26, adjust=False).mean()
             hist["MACD"] = ema12 - ema26
             hist["MACD_SIGNAL"] = hist["MACD"].ewm(span=9, adjust=False).mean()
-            # MACD replaces the old first price-vs-20DMA condition. A bullish
-            # MACD setup means MACD line is above its signal line.
+            # Balanced strategy: four independent conditions; at least three must pass.
+            # 1) RSI 45-65, 2) MACD bullish, 3) ETF close above its 20DMA,
+            # 4) broad market proxy (NIFTYBEES) above its own 20DMA.
+            rsi_ok = hist["RSI"].between(45, 65)
             macd_bullish = hist["MACD"] > hist["MACD_SIGNAL"]
+            sma20 = close.rolling(20, min_periods=20).mean()
+            price_above_20dma = close > sma20
+            if not market_trend.empty:
+                market_ok = market_trend.reindex(hist.index).fillna(False).astype(bool)
+            else:
+                market_ok = pd.Series(False, index=hist.index)
+            conditions_passed = (rsi_ok.astype(int) + macd_bullish.astype(int) +
+                                 price_above_20dma.astype(int) + market_ok.astype(int))
             daily_volume_ok = hist["Volume"] > 20000
-            # Entry setup: bullish MACD, RSI currently 32-42 and rising,
-            # plus current day's traded volume above 20,000 units.
-            # The previous-20-session RSI<32 prerequisite is intentionally removed.
-            rsi_bullish = ((hist["RSI"] > hist["RSI"].shift(1)) &
-                           (hist["RSI"] > hist["RSI"].shift(3)))
-            hist["BUY_SIGNAL"] = (
-                macd_bullish &
-                hist["RSI"].between(32, 42) &
-                rsi_bullish &
-                daily_volume_ok
-            )
-            hist["BUY_REASON"] = (
-                "MACD above signal line; RSI 32-42 and rising; "
-                "today's volume >20,000 units"
-            )
+            hist["BUY_SIGNAL"] = (conditions_passed >= 3) & daily_volume_ok
+            hist["BUY_REASON"] = "Balanced: at least 3 of 4 conditions passed; daily volume >20,000"
             frames[ticker] = hist
             diagnostics.append({"ETF": ticker, "Rows": len(hist),
+                                "RSI 45-65": int(rsi_ok.sum()),
                                 "MACD bullish": int(macd_bullish.sum()),
-                                "RSI 32-42": int(hist["RSI"].between(32, 42).sum()),
-                                "RSI rising": int(rsi_bullish.sum()),
+                                "Price above 20DMA": int(price_above_20dma.sum()),
+                                "NIFTYBEES above 20DMA": int(market_ok.sum()),
+                                "Days with 3+ conditions": int((conditions_passed >= 3).sum()),
                                 "Daily volume >20k": int(daily_volume_ok.sum()),
-                                "Buy signals": int(hist["BUY_SIGNAL"].sum()),
+                                "Buy signals after volume filter": int(hist["BUY_SIGNAL"].sum()),
                                 "Status": "OK"})
         except Exception as exc:
             diagnostics.append({"ETF": ticker, "Rows": 0, "Buy signals": 0, "Status": f"Processing error: {str(exc)[:120]}"})
@@ -1442,11 +1457,11 @@ with etf_algo_tab:
         max_selections=40,
         help="Select only ETFs you may later approve for the live strategy. Liquid ETFs are excluded from this initial selector."
     )
-    strategy_mode = "MACD + RSI Recovery"
+    strategy_mode = "Balanced (3 of 4)"
     st.info(
-        "Active Buy Strategy: MACD line above its signal line; current RSI is 32-42 "
-        "and rising; today's traded volume must be above 20,000 units. "
-        "Both 20DMA and 50DMA filters have been removed."
+        "Active Buy Strategy: Balanced — a Buy signal is generated when at least 3 of these 4 conditions pass: "
+        "RSI 45-65; MACD line above Signal Line; ETF close above its 20DMA; "
+        "NIFTYBEES close above its 20DMA (broad-market trend proxy)."
     )
     date_col1, date_col2, capital_col = st.columns(3)
     with date_col1:
@@ -1459,10 +1474,12 @@ with etf_algo_tab:
     st.markdown("**Rules used in this preliminary test**")
     st.markdown("\n".join([
         "- Initial simulated buy starts at ₹3,000 per ETF; its running amount can increase through monthly compounding.",
-        "- MACD line must be above its signal line (bullish MACD); no 20DMA or 50DMA filter.",
-        "- Current RSI must be between 32 and 42 and rising; no previous-20-session RSI-below-32 requirement.",
-        "- Current day's traded volume must be greater than 20,000 units (not 20-day average volume).",
-        "- Old Strict Buy conditions have been removed.",
+        "- Balanced entry: at least 3 of 4 conditions must pass on the same session.",
+        "- Condition 1: RSI (14) between 45 and 65.",
+        "- Condition 2: MACD line above its Signal Line.",
+        "- Condition 3: ETF closing price above its 20-session moving average (20DMA).",
+        "- Condition 4: NIFTYBEES closing price above its 20DMA, used as a broad-market trend proxy.",
+        "- Additional liquidity filter retained from your later preference: current day's traded volume must be greater than 20,000 units.",
         "- Averaging starts at ₹500 when price falls 5% below the previous buy price, up to four dip buys; its running amount also compounds.",
         "- Monthly positive realised profit is divided across selected ETFs: 50% increases each ETF's initial-buy budget and 50% increases its four-dip reserve equally.",
         "- No-trade months do not reset budgets; compounding carries forward and repeated re-entries use the latest running amount.",
