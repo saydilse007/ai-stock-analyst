@@ -1013,9 +1013,9 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             hist["MACD"] = ema12 - ema26
             hist["MACD_SIGNAL"] = hist["MACD"].ewm(span=9, adjust=False).mean()
             # Flexible strategy: four independent conditions; at least two must pass.
-            # 1) RSI 45-65, 2) MACD bullish, 3) ETF close above its 20DMA,
+            # 1) RSI >35, 2) MACD bullish, 3) ETF close above its 20DMA,
             # 4) broad market proxy (NIFTYBEES) above its own 20DMA.
-            rsi_ok = hist["RSI"].between(45, 65)
+            rsi_ok = hist["RSI"] > 35
             macd_bullish = hist["MACD"] > hist["MACD_SIGNAL"]
             sma20 = close.rolling(20, min_periods=20).mean()
             price_above_20dma = close > sma20
@@ -1036,7 +1036,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             hist["BUY_REASON"] = "Flexible: at least 2 of 4 conditions passed; daily volume >20,000"
             frames[ticker] = hist
             diagnostics.append({"ETF": ticker, "Rows": len(hist),
-                                "RSI 45-65": int(rsi_ok.sum()),
+                                "RSI >35": int(rsi_ok.sum()),
                                 "MACD bullish": int(macd_bullish.sum()),
                                 "Price above 20DMA": int(price_above_20dma.sum()),
                                 "NIFTYBEES above 20DMA": int(market_ok.sum()),
@@ -1127,7 +1127,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                     trades.append({"Date": day, "ETF": ticker, "Action": "INITIAL BUY", "Price (₹)": price,
                                    "Units": units, "Amount (₹)": amount, "Realised P&L (₹)": 0.0,
                                    "Conditions Passed": int(row.get("CONDITIONS_PASSED", 0)),
-                                   "RSI 45-65": "PASS" if bool(row.get("COND_RSI", False)) else "FAIL",
+                                   "RSI >35": "PASS" if bool(row.get("COND_RSI", False)) else "FAIL",
                                    "MACD Bullish": "PASS" if bool(row.get("COND_MACD", False)) else "FAIL",
                                    "ETF >20DMA": "PASS" if bool(row.get("COND_ETF_20DMA", False)) else "FAIL",
                                    "NIFTYBEES >20DMA": "PASS" if bool(row.get("COND_NIFTY_20DMA", False)) else "FAIL",
@@ -1472,7 +1472,7 @@ with etf_algo_tab:
     strategy_mode = "Flexible (2 of 4)"
     st.info(
         "Active Buy Strategy: Flexible — a Buy signal is generated when at least 2 of these 4 conditions pass: "
-        "RSI 45-65; MACD line above Signal Line; ETF close above its 20DMA; "
+        "RSI >35; MACD line above Signal Line; ETF close above its 20DMA; "
         "NIFTYBEES close above its 20DMA (broad-market trend proxy)."
     )
     date_col1, date_col2, capital_col = st.columns(3)
@@ -1487,7 +1487,7 @@ with etf_algo_tab:
     st.markdown("\n".join([
         "- Initial simulated buy starts at ₹3,000 per ETF; its running amount can increase through monthly compounding.",
         "- Flexible entry: at least 2 of 4 conditions must pass on the same session.",
-        "- Condition 1: RSI (14) between 45 and 65.",
+        "- Condition 1: RSI (14) greater than 35.",
         "- Condition 2: MACD line above its Signal Line.",
         "- Condition 3: ETF closing price above its 20-session moving average (20DMA).",
         "- Condition 4: NIFTYBEES closing price above its 20DMA, used as a broad-market trend proxy.",
@@ -1548,8 +1548,8 @@ with etf_algo_tab:
                             st.markdown(f"**{buy['ETF']}** · {pd.Timestamp(buy['Date']).date()} · ₹{float(buy['Price (₹)']):,.2f}")
                             st.markdown(f"**{int(buy['Conditions Passed'])}/4 conditions passed** · Volume filter: **{buy.get('Volume >20k', 'PASS')}**")
                             c1, c2, c3, c4 = st.columns(4)
-                            for col, label in zip((c1, c2, c3, c4), ("RSI 45–65", "MACD bullish", "ETF >20DMA", "NIFTYBEES >20DMA")):
-                                key = {"RSI 45–65": "RSI 45-65", "MACD bullish": "MACD Bullish", "ETF >20DMA": "ETF >20DMA", "NIFTYBEES >20DMA": "NIFTYBEES >20DMA"}[label]
+                            for col, label in zip((c1, c2, c3, c4), ("RSI >35", "MACD bullish", "ETF >20DMA", "NIFTYBEES >20DMA")):
+                                key = {"RSI >35": "RSI >35", "MACD bullish": "MACD Bullish", "ETF >20DMA": "ETF >20DMA", "NIFTYBEES >20DMA": "NIFTYBEES >20DMA"}[label]
                                 status = buy.get(key, "FAIL")
                                 col.success(label + " · PASS") if status == "PASS" else col.error(label + " · FAIL")
             else:
