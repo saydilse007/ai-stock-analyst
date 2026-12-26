@@ -1000,34 +1000,27 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
             # MACD setup means MACD line is above its signal line.
             macd_bullish = hist["MACD"] > hist["MACD_SIGNAL"]
             daily_volume_ok = hist["Volume"] > 20000
-            # RSI must have dipped to <=32 at least once in the previous
-            # 20 completed sessions, then recover into 32-42 and be rising.
-            prior_rsi_low = hist["RSI"].shift(1).rolling(20, min_periods=20).min()
+            # Entry setup: bullish MACD, RSI currently 32-42 and rising,
+            # plus current day's traded volume above 20,000 units.
+            # The previous-20-session RSI<32 prerequisite is intentionally removed.
             rsi_bullish = ((hist["RSI"] > hist["RSI"].shift(1)) &
                            (hist["RSI"] > hist["RSI"].shift(3)))
-            # Progressive intersections reveal exactly which rule eliminates setups.
-            rsi_band_ok = hist["RSI"].between(32, 42)
-            prior_recovery_ok = prior_rsi_low < 32
-            stage_macd_rsi = macd_bullish & rsi_band_ok
-            stage_prior_dip = stage_macd_rsi & prior_recovery_ok
-            stage_rising = stage_prior_dip & rsi_bullish
-            stage_volume = stage_rising & daily_volume_ok
-            hist["BUY_SIGNAL"] = stage_volume
+            hist["BUY_SIGNAL"] = (
+                macd_bullish &
+                hist["RSI"].between(32, 42) &
+                rsi_bullish &
+                daily_volume_ok
+            )
             hist["BUY_REASON"] = (
-                "MACD above signal line; RSI dipped below 32 in prior 20 sessions, "
-                "now 32-42 and rising; today's volume >20,000 units"
+                "MACD above signal line; RSI 32-42 and rising; "
+                "today's volume >20,000 units"
             )
             frames[ticker] = hist
             diagnostics.append({"ETF": ticker, "Rows": len(hist),
-                                "MACD bullish (individual)": int(macd_bullish.sum()),
-                                "RSI 32-42 (individual)": int(rsi_band_ok.sum()),
-                                "Prior RSI <32 / 20d (individual)": int(prior_recovery_ok.sum()),
-                                "RSI rising (individual)": int(rsi_bullish.sum()),
-                                "Daily volume >20k (individual)": int(daily_volume_ok.sum()),
-                                "MACD + RSI": int(stage_macd_rsi.sum()),
-                                "+ Prior RSI dip": int(stage_prior_dip.sum()),
-                                "+ RSI rising": int(stage_rising.sum()),
-                                "+ Volume (final buys)": int(stage_volume.sum()),
+                                "MACD bullish": int(macd_bullish.sum()),
+                                "RSI 32-42": int(hist["RSI"].between(32, 42).sum()),
+                                "RSI rising": int(rsi_bullish.sum()),
+                                "Daily volume >20k": int(daily_volume_ok.sum()),
                                 "Buy signals": int(hist["BUY_SIGNAL"].sum()),
                                 "Status": "OK"})
         except Exception as exc:
@@ -1039,9 +1032,35 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
     all_dates = sorted(set().union(*(set(df.index) for df in frames.values())))
     cash = float(starting_capital)
     positions = {ticker: {"units": 0.0, "cost": 0.0, "last_buy": None, "dip_count": 0,
-                          "next_dip_amount": 500.0, "buy_count": 0} for ticker in frames}
+                          "buy_count": 0} for ticker in frames}
+    # Running per-ETF budgets: they never reset after a quiet month or a completed trade.
+    # Monthly positive realised profit is shared across the selected ETF universe;
+    # 50% raises the next initial-buy amount and 50% raises the averaging reserve.
+    initial_buy_amounts = {ticker: 3000.0 for ticker in frames}
+    dip_buy_amounts = {ticker: 500.0 for ticker in frames}
+    monthly_realised_pnl = 0.0
+    active_month = None
+    compounding_log = []
     trades, daily = [], []
     for day in all_dates:
+        this_month = pd.Timestamp(day).to_period("M")
+        if active_month is None:
+            active_month = this_month
+        elif this_month != active_month:
+            # Apply prior month's positive realised profit at the next month's start.
+            # A month with no trades adds zero; existing running budgets carry forward.
+            if monthly_realised_pnl > 0 and len(frames) > 0:
+                per_etf_share = monthly_realised_pnl / len(frames)
+                for ticker in frames:
+                    initial_buy_amounts[ticker] += per_etf_share * 0.50
+                    dip_buy_amounts[ticker] += (per_etf_share * 0.50) / 4.0
+                compounding_log.append({"Month": str(active_month),
+                                        "Net realised profit (₹)": monthly_realised_pnl,
+                                        "Profit share per ETF (₹)": per_etf_share,
+                                        "Next initial buy (₹)": initial_buy_amounts[next(iter(frames))],
+                                        "Each dip buy (₹)": dip_buy_amounts[next(iter(frames))]})
+            monthly_realised_pnl = 0.0
+            active_month = this_month
         # Exit first, then consider new entries/dip purchases on this close.
         for ticker, hist in frames.items():
             if day not in hist.index:
@@ -1058,18 +1077,19 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                     proceeds = pos["units"] * price
                     pnl = proceeds - pos["cost"]
                     cash += proceeds
+                    monthly_realised_pnl += pnl
                     trades.append({"Date": day, "ETF": ticker, "Action": "SELL ALL (4% target)",
                                    "Price (₹)": price, "Units": pos["units"], "Amount (₹)": proceeds,
                                    "Realised P&L (₹)": pnl, "Reason": "Price reached 4% above weighted average cost"})
                     positions[ticker] = {"units": 0.0, "cost": 0.0, "last_buy": None, "dip_count": 0,
-                                         "next_dip_amount": 500.0, "buy_count": 0}
+                                         "buy_count": 0}
                     pos = positions[ticker]
                     exited_today = True
             if exited_today:
                 continue
             if pos["units"] > 0 and pos["dip_count"] < 4 and pos["last_buy"] is not None:
                 if price <= pos["last_buy"] * 0.95:
-                    amount = min(pos["next_dip_amount"], cash)
+                    amount = min(dip_buy_amounts[ticker], cash)
                     units = amount / price if amount > 0 else 0
                     if units > 0:
                         cash -= amount; pos["units"] += units; pos["cost"] += amount
@@ -1078,7 +1098,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                                        "Price (₹)": price, "Units": units, "Amount (₹)": amount,
                                        "Realised P&L (₹)": 0.0, "Reason": "5% below previous buy price"})
             elif pos["units"] == 0 and bool(row.get("BUY_SIGNAL", False)):
-                amount = min(3000.0, cash)
+                amount = min(initial_buy_amounts[ticker], cash)
                 units = amount / price if amount > 0 else 0
                 if units > 0:
                     cash -= amount; pos["units"] = units; pos["cost"] = amount
@@ -1107,11 +1127,13 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=200000
                               "Last Close (₹)": last_price, "Unrealised P&L (₹)": pos["units"] * last_price - pos["cost"],
                               "Dip Buys Used": pos["dip_count"]})
     trade_df = pd.DataFrame(trades)
+    compounding_df = pd.DataFrame(compounding_log)
     daily_df = pd.DataFrame(daily)
     open_df = pd.DataFrame(open_rows)
     final_value = float(daily_df["Portfolio Value (₹)"].iloc[-1]) if not daily_df.empty else cash
     realised = float(trade_df.loc[trade_df["Action"].str.startswith("SELL"), "Realised P&L (₹)"].sum()) if not trade_df.empty else 0.0
     return {"trades": trade_df, "daily": daily_df, "open": open_df, "cash": cash,
+            "compounding": compounding_df,
             "starting_capital": float(starting_capital), "final_value": final_value,
             "total_return": (final_value / starting_capital - 1) if starting_capital else 0.0,
             "realised_pnl": realised, "symbols_requested": len(tickers), "symbols_tested": len(frames),
@@ -1408,7 +1430,7 @@ with etfs_tab:
 with etf_algo_tab:
     st.markdown("## 🤖 ETF Algo Trading — Historical Backtesting")
     st.caption("Phase 1: historical simulation only. No broker connection, no live orders and no automatic trading.")
-    st.warning("Historical simulation only. Underlying-index confirmation, brokerage/taxes, monthly profit compounding and MAPS integration are not included; results are preliminary and are not expected returns.")
+    st.warning("Historical simulation only. Underlying-index confirmation, brokerage/taxes and MAPS integration are not included. Monthly positive realised profits are compounded into running per-ETF buy budgets; months without trades do not reset those budgets.")
     eligible_options = [(name, symbol) for name, symbol in INDIAN_ETF_DIRECTORY
                         if symbol not in {"LIQUIDBEES.NS"}]
     symbol_to_name = {symbol: name for name, symbol in eligible_options}
@@ -1422,9 +1444,8 @@ with etf_algo_tab:
     )
     strategy_mode = "MACD + RSI Recovery"
     st.info(
-        "Active Buy Strategy: MACD line above its signal line; RSI went below 32 "
-        "at least once in the previous 20 completed sessions, has recovered to 32-42 "
-        "and is rising; today's traded volume must be above 20,000 units. "
+        "Active Buy Strategy: MACD line above its signal line; current RSI is 32-42 "
+        "and rising; today's traded volume must be above 20,000 units. "
         "Both 20DMA and 50DMA filters have been removed."
     )
     date_col1, date_col2, capital_col = st.columns(3)
@@ -1437,12 +1458,14 @@ with etf_algo_tab:
                                      value=200000, step=10000, key="etf_bt_capital")
     st.markdown("**Rules used in this preliminary test**")
     st.markdown("\n".join([
-        "- Initial simulated buy: ₹3,000 per ETF when the revised entry conditions pass.",
+        "- Initial simulated buy starts at ₹3,000 per ETF; its running amount can increase through monthly compounding.",
         "- MACD line must be above its signal line (bullish MACD); no 20DMA or 50DMA filter.",
-        "- RSI must have gone strictly below 32 at least once in the previous 20 completed sessions; current RSI must be 32-42 and rising.",
+        "- Current RSI must be between 32 and 42 and rising; no previous-20-session RSI-below-32 requirement.",
         "- Current day's traded volume must be greater than 20,000 units (not 20-day average volume).",
         "- Old Strict Buy conditions have been removed.",
-        "- Averaging: ₹500 when price falls 5% below the previous buy price, up to four dip buys.",
+        "- Averaging starts at ₹500 when price falls 5% below the previous buy price, up to four dip buys; its running amount also compounds.",
+        "- Monthly positive realised profit is divided across selected ETFs: 50% increases each ETF's initial-buy budget and 50% increases its four-dip reserve equally.",
+        "- No-trade months do not reset budgets; compounding carries forward and repeated re-entries use the latest running amount.",
         "- Exit: sell the full simulated holding when price reaches 4% above weighted average cost.",
         "- Shared cash balance: simulated purchases cannot exceed available cash."
     ]))
@@ -1468,7 +1491,7 @@ with etf_algo_tab:
         else:
             st.caption(f"Strategy: {strategy_mode} · Data window: {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs requested: {result['symbols_requested']} · ETFs with usable history: {result['symbols_tested']}")
             if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
-                with st.expander("Which condition removes the signals? — Step-by-step diagnostics", expanded=result["trades"].empty):
+                with st.expander("Why are there zero trades? — ETF-wise diagnostics", expanded=result["trades"].empty):
                     st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("Starting capital", f"₹{result['starting_capital']:,.0f}")
@@ -1488,9 +1511,12 @@ with etf_algo_tab:
             if not result["trades"].empty:
                 st.dataframe(result["trades"].style.format({"Price (₹)":"₹{:,.2f}", "Units":"{:.4f}", "Amount (₹)":"₹{:,.2f}", "Realised P&L (₹)":"₹{:,.2f}"}), use_container_width=True, hide_index=True)
                 st.download_button("Download backtest transactions (CSV)", result["trades"].to_csv(index=False).encode("utf-8"), "etf_algo_backtest_trades.csv", "text/csv", key="download_etf_algo_trades")
+            if not result.get("compounding", pd.DataFrame()).empty:
+                st.markdown("### Monthly compounding log")
+                st.dataframe(result["compounding"].style.format({"Net realised profit (₹)":"₹{:,.2f}", "Profit share per ETF (₹)":"₹{:,.2f}", "Next initial buy (₹)":"₹{:,.2f}", "Each dip buy (₹)":"₹{:,.2f}"}), use_container_width=True, hide_index=True)
             else:
-                st.info("No simulated trades occurred. Check the step-by-step diagnostics above: the first progressive column that falls to zero identifies the condition combination blocking entries.")
-            st.caption("Important: This is a simplified historical simulation using daily closing prices. It does not model intraday execution, bid–ask spread, slippage, brokerage, taxes, corporate actions beyond adjusted prices, or monthly compounding. Historical results do not predict future performance.")
+                st.info("No simulated trades occurred. This may mean the revised RSI-recovery pullback conditions were not met during the selected period or data was incomplete.")
+            st.caption("Important: This is a simplified historical simulation using daily closing prices. It does not model intraday execution, bid–ask spread, slippage, brokerage, taxes or corporate actions beyond adjusted prices. Monthly compounding uses positive realised P&L only and is applied from the following month. Historical results do not predict future performance.")
     else:
         st.info("Choose ETFs and a historical date range, then run the backtest. The system will only simulate trades; it will not place real orders.")
 
