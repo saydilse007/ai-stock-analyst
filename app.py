@@ -144,7 +144,7 @@ with st.sidebar:
     refresh = st.selectbox("Auto-refresh", ["Off", "1 minute", "5 minutes", "15 minutes"], index=0)
     st.caption("Refresh frequency is best-effort. Provider rate limits and exchange delays apply.")
     st.divider()
-    st.caption("ETF backtest: Yahoo Finance historical OHLCV cross-checked against user-supplied authorised NSE official EOD bhavcopy; missing/mismatched dates are excluded. Not live exchange-certified data.")
+    st.caption("ETF backtest uses Yahoo Finance historical OHLCV data. NSE-listed ETF universe is retained; no NSE EOD upload is required.")
 
 if refresh != "Off":
     seconds = {"1 minute":60, "5 minutes":300, "15 minutes":900}[refresh]
@@ -936,81 +936,11 @@ def _etf_rsi(close, period=14):
     rs = gain / loss.replace(0, np.nan)
     return 100 - (100 / (1 + rs))
 
-def _nse_symbol_key(value):
-    return str(value).strip().upper().replace('.NS', '').replace('.BO', '')
-
-
-def parse_uploaded_nse_bhavcopies(uploaded_files):
-    """Parse user-supplied NSE official EOD CSV/ZIP files into (date,symbol)->close.
-
-    This deliberately does not scrape NSE website endpoints. NSE historical EOD
-    data access may require an authorised subscription; users provide files they
-    are entitled to use.
-    """
-    records = {}
-    errors = []
-    if not uploaded_files:
-        return records, ["No NSE EOD bhavcopy files uploaded."]
-
-    def parse_frame(frame, filename):
-        cols = {str(c).strip().upper().replace(' ', '').replace('_', ''): c for c in frame.columns}
-        sym_col = next((cols[k] for k in ('TCKRSYMB','SYMBOL','SC_NAME','SECURITY') if k in cols), None)
-        close_col = next((cols[k] for k in ('CLSPRIC','CLOSEPRICE','CLOSE','CLOSEPRICE(RS.)') if k in cols), None)
-        date_col = next((cols[k] for k in ('BIZDT','TRADEDATE','DATE1','DATE','TIMESTAMP') if k in cols), None)
-        series_col = next((cols[k] for k in ('SCTYSRS','SERIES') if k in cols), None)
-        if not sym_col or not close_col:
-            raise ValueError(f"{filename}: unrecognised NSE columns; expected symbol and close-price fields")
-        # Determine report date from a date column first, then filename.
-        file_date = None
-        if date_col:
-            parsed = pd.to_datetime(frame[date_col], errors='coerce', dayfirst=True).dropna()
-            if not parsed.empty:
-                file_date = parsed.iloc[0].date()
-        if file_date is None:
-            name = filename.upper()
-            m = re.search(r'(20\d{6})', name)
-            if m:
-                file_date = pd.to_datetime(m.group(1), format='%Y%m%d', errors='coerce').date()
-            if file_date is None:
-                m = re.search(r'(\d{2})(\d{2})(20\d{2})', name)
-                if m:
-                    file_date = pd.to_datetime(''.join(m.groups()), format='%d%m%Y', errors='coerce').date()
-        if file_date is None:
-            raise ValueError(f"{filename}: could not determine the bhavcopy trading date")
-        tmp = frame.copy()
-        if series_col:
-            tmp = tmp[tmp[series_col].astype(str).str.upper().isin(['EQ','BE','BZ'])]
-        for _, row in tmp.iterrows():
-            sym = _nse_symbol_key(row[sym_col])
-            close = pd.to_numeric(row[close_col], errors='coerce')
-            if sym and pd.notna(close) and float(close) > 0:
-                records[(pd.Timestamp(file_date).normalize(), sym)] = float(close)
-
-    for uploaded in uploaded_files:
-        name = getattr(uploaded, 'name', 'uploaded_nse_file')
-        raw_bytes = uploaded.getvalue() if hasattr(uploaded, 'getvalue') else uploaded.read()
-        try:
-            if name.lower().endswith('.zip'):
-                with zipfile.ZipFile(BytesIO(raw_bytes)) as zf:
-                    csv_names = [n for n in zf.namelist() if n.lower().endswith('.csv')]
-                    if not csv_names:
-                        raise ValueError('ZIP contains no CSV file')
-                    for csv_name in csv_names:
-                        frame = pd.read_csv(zf.open(csv_name))
-                        parse_frame(frame, csv_name or name)
-            else:
-                frame = pd.read_csv(BytesIO(raw_bytes))
-                parse_frame(frame, name)
-        except Exception as exc:
-            errors.append(f"{name}: {exc}")
-    return records, errors
-
-
 @st.cache_data(ttl=1800, show_spinner=False)
 def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000,
                           strategy_mode="Strict (2 of 2)", initial_trade_amount=5000,
-                          buy_on_dip_total=1000, nse_eod_records=None):
-    """Daily-close simulation with strict NSE/Yahoo EOD close validation."""
+                          buy_on_dip_total=1000):
+    """Daily-close simulation using Yahoo Finance historical OHLCV data."""
     if not symbols:
         return {"error": "Select at least one ETF."}
     if len(symbols) > 40:
@@ -1023,8 +953,6 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     seed_budget_required = len(tickers) * (float(initial_trade_amount) + 5.0 * float(buy_on_dip_total))
     if seed_budget_required > trading_capital + 0.01:
         return {"error": f"Initial + five dip-level budgets require ₹{seed_budget_required:,.2f}, exceeding trading capital ₹{trading_capital:,.2f} after protecting the ₹1,00,000 reserve. Reduce budgets or select fewer ETFs."}
-    if not nse_eod_records:
-        return {"error": "Dual-source mode requires NSE official EOD bhavcopy CSV/ZIP files for the selected backtest dates. Upload authorised NSE files above; missing NSE data is not silently replaced by Yahoo."}
     raw = yf.download(tickers=tickers, start=start_date, end=end_date, auto_adjust=False,
                       group_by="ticker", progress=False, threads=True, timeout=25)
     if raw is None or raw.empty:
@@ -1049,30 +977,11 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             if not {"Close", "Volume"}.issubset(hist.columns):
                 continue
             hist = hist.dropna(subset=["Close", "Volume"]).copy()
-            # NSE is the reference close. Reject dates with missing NSE EOD rows
-            # or a Yahoo/NSE close difference greater than 0.5%.
-            yahoo_close = hist["Close"].astype(float)
-            nse_close_values = []
-            valid_dates = []
-            rejected = 0
-            for idx, yclose in yahoo_close.items():
-                key = (pd.Timestamp(idx).tz_localize(None).normalize() if pd.Timestamp(idx).tzinfo else pd.Timestamp(idx).normalize(), _nse_symbol_key(ticker))
-                nclose = nse_eod_records.get(key)
-                if nclose is None or float(nclose) <= 0:
-                    rejected += 1
-                    continue
-                diff_pct = abs(float(yclose) - float(nclose)) / float(nclose) * 100.0
-                if diff_pct > 0.5:
-                    rejected += 1
-                    continue
-                valid_dates.append(idx)
-                nse_close_values.append(float(nclose))
-            hist = hist.loc[valid_dates].copy()
+            # Yahoo Finance is the sole historical price/volume source for this backtest.
+            hist = hist.dropna(subset=["Close", "Volume"]).copy()
             if len(hist) < 60:
-                diagnostics.append({"ETF": ticker, "Rows": len(hist), "Rejected NSE/Yahoo dates": rejected, "Status": "Insufficient validated NSE dates"})
+                diagnostics.append({"ETF": ticker, "Rows": len(hist), "Status": "Insufficient Yahoo Finance history"})
                 continue
-            # Use NSE official close after the cross-check; Yahoo still supplies volume.
-            hist["Close"] = nse_close_values
             close = hist["Close"].astype(float)
             delta = close.diff()
             gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
@@ -1091,7 +1000,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             hist["BUY_EXEC_SIGNAL"] = hist["BUY_SIGNAL"].shift(1).astype("boolean").fillna(False).astype(bool)
             hist["DIP_EXEC_SIGNAL"] = hist["Close"].shift(1)
             frames[ticker] = hist
-            diagnostics.append({"ETF": ticker, "Validated NSE rows": len(hist), "Rejected/missing dates": rejected, "Buy signals": int(hist["BUY_SIGNAL"].sum()), "Status": "NSE/Yahoo close difference <= 0.5%"})
+            diagnostics.append({"ETF": ticker, "Yahoo Finance rows": len(hist), "Buy signals": int(hist["BUY_SIGNAL"].sum()), "Status": "Yahoo Finance data loaded"})
         except Exception:
             continue
     if not frames:
@@ -1656,9 +1565,6 @@ with etf_algo_tab:
     with amount_col2:
         buy_on_dip_total = st.number_input("Buy amount per dip level (₹)", min_value=100, max_value=1000000, value=1000, step=100, key="etf_buy_on_dip_total")
     st.caption(f"₹1,00,000 is permanently protected as cash reserve. Only ₹{bt_capital-100000:,.0f} is available for trading. Initial budget starts at ₹{initial_trade_amount:,.0f} per ETF; each of 5 dip levels starts at ₹{buy_on_dip_total:,.0f}. Unused budgets and realised profit are compounded monthly 50/50 across all approved ETFs. Buy orders require at least the starting tranche amount. No new capital is added.")
-    st.markdown("**NSE official EOD data for cross-check**")
-    nse_uploads = st.file_uploader("Upload NSE official bhavcopy CSV or ZIP files covering the backtest period", type=["csv", "zip"], accept_multiple_files=True, key="etf_nse_bhavcopy_upload")
-    st.caption("NSE is the reference close. Yahoo Finance close is cross-checked against NSE; a missing NSE row or difference above 0.5% rejects that ETF/date. Use only NSE files you are authorised to access. The app does not scrape NSE or bypass subscription/access controls.")
     st.markdown("**Backtest rules**")
     st.markdown(f"- Initial buy ₹{initial_trade_amount:,.0f} per ETF; max 40 selected ETFs.\n- Buy on dip ₹{buy_on_dip_total:,.0f} per level after each 5% fall from previous buy; maximum 5 dips (₹{buy_on_dip_total*5:,.0f} initial dip reserve per ETF).\n- Entry: RSI >35 AND MACD bullish AND daily volume >20,000.\n- Exit: 3% or higher over weighted average cost. Only one ETF may be sold per trading day; highest profit percentage gets priority.\n- ₹1,00,000 is permanently protected; initial and five dip-buy budgets are funded once from the remaining trading capital. At each month-end, unused initial budget + unused dip budget + net realised profit/loss are swept into one pool and redistributed equally across all selected ETFs: 50% principal and 50% dip reserve (split across five levels). Original base budgets are NOT re-created. No new capital is added.\n- Signal after day D close; buys execute at the next available trading day close. Sell at the day’s close once the 3% target is met. No brokerage, taxes or slippage modelled.")
     if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
@@ -1667,12 +1573,9 @@ with etf_algo_tab:
         elif not selected_symbols:
             st.error("Please select at least one ETF.")
         else:
-            with st.spinner("Loading NSE EOD files, cross-checking Yahoo prices and simulating the strategy..."):
+            with st.spinner("Loading Yahoo Finance historical prices and simulating the strategy..."):
                 try:
-                    nse_records, nse_parse_errors = parse_uploaded_nse_bhavcopies(nse_uploads)
-                    if nse_parse_errors:
-                        st.warning("NSE file warnings: " + " | ".join(nse_parse_errors[:5]))
-                    result = run_etf_algo_backtest(tuple(selected_symbols), bt_start.isoformat(), bt_end.isoformat(), bt_capital, strategy_mode, initial_trade_amount, buy_on_dip_total, nse_records)
+                    result = run_etf_algo_backtest(tuple(selected_symbols), bt_start.isoformat(), bt_end.isoformat(), bt_capital, strategy_mode, initial_trade_amount, buy_on_dip_total)
                     st.session_state["etf_algo_backtest_result"] = result
                 except Exception as exc:
                     st.session_state["etf_algo_backtest_result"] = {"error": str(exc)}
