@@ -29,9 +29,10 @@ st.markdown("""
 [data-testid="stMarkdownContainer"] p,[data-testid="stMarkdownContainer"] li{color:#40564c}
 h1,h2,h3,h4{color:#103f33!important;letter-spacing:-.025em}
 .stCaption,[data-testid="stCaptionContainer"]{color:#7a8b82!important}
-[data-testid="stMetric"]{background:#fff;padding:17px 18px;border:1px solid #e4eae5;border-radius:18px;box-shadow:0 5px 18px rgba(18,55,39,.055);min-height:108px}
-[data-testid="stMetricLabel"]{color:#708279!important;font-weight:700}
-[data-testid="stMetricValue"]{color:#103f33!important;font-weight:850}
+[data-testid="stMetric"]{background:#fff;padding:12px 13px;border:1px solid #e4eae5;border-radius:16px;box-shadow:0 5px 18px rgba(18,55,39,.055);min-height:88px;overflow:visible}
+[data-testid="stMetricLabel"]{color:#708279!important;font-weight:700;font-size:.76rem!important}
+[data-testid="stMetricValue"]{color:#103f33!important;font-weight:800;font-size:1.12rem!important;white-space:normal!important;overflow-wrap:anywhere!important;word-break:break-word!important}
+[data-testid="stMetricValue"] div{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;font-size:1.12rem!important}
 .verdict{padding:24px 26px;border-radius:20px;background:linear-gradient(110deg,#073d32 0%,#0b7257 70%,#9be45b 150%);color:#fff;border:1px solid #cde9d2;box-shadow:0 10px 26px rgba(7,61,50,.13);margin:14px 0 20px}
 .verdict h2{color:#fff!important;font-size:1.5rem}
 .signal-card,.section-card,.data-cell{background:#fff;border:1px solid #e4eae5;border-radius:17px;box-shadow:0 5px 16px rgba(18,55,39,.05)}
@@ -933,8 +934,10 @@ def _etf_rsi(close, period=14):
     return 100 - (100 / (1 + rs))
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000, strategy_mode="Strict (2 of 2)", initial_trade_amount=5000, buy_on_dip_total=1000):
-    """Daily-close historical simulation. One full ETF exit per day, prioritising highest profit %."""
+def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000,
+                          strategy_mode="Strict (2 of 2)", initial_trade_amount=5000,
+                          buy_on_dip_total=1000):
+    """Daily-close simulation. Signals are formed after a close and filled at the next available ETF close."""
     if not symbols:
         return {"error": "Select at least one ETF."}
     if len(symbols) > 40:
@@ -944,6 +947,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                       group_by="ticker", progress=False, threads=True, timeout=25)
     if raw is None or raw.empty:
         return {"error": "Historical price data was unavailable for the selected ETFs."}
+
     frames, diagnostics = {}, []
     for ticker in tickers:
         try:
@@ -951,113 +955,241 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                 hist = None
                 for level in range(raw.columns.nlevels):
                     if ticker in raw.columns.get_level_values(level):
-                        hist = raw.xs(ticker, axis=1, level=level, drop_level=True).copy(); break
-                if hist is None: continue
+                        hist = raw.xs(ticker, axis=1, level=level, drop_level=True).copy()
+                        break
+                if hist is None:
+                    continue
             else:
-                if len(tickers) != 1: continue
+                if len(tickers) != 1:
+                    continue
                 hist = raw.copy()
             hist.columns = [str(c).title() for c in hist.columns]
-            if not {"Close", "Volume"}.issubset(hist.columns): continue
+            if not {"Close", "Volume"}.issubset(hist.columns):
+                continue
             hist = hist.dropna(subset=["Close", "Volume"]).copy()
-            if len(hist) < 60: continue
+            if len(hist) < 60:
+                continue
             close = hist["Close"].astype(float)
-            delta = close.diff(); gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+            delta = close.diff()
+            gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
             loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
             rs = gain / loss.replace(0, np.nan)
             hist["RSI"] = 100 - (100 / (1 + rs))
-            ema12 = close.ewm(span=12, adjust=False).mean(); ema26 = close.ewm(span=26, adjust=False).mean()
-            hist["MACD"] = ema12 - ema26; hist["MACD_SIGNAL"] = hist["MACD"].ewm(span=9, adjust=False).mean()
-            hist["COND_RSI"] = hist["RSI"] > 35
-            hist["COND_MACD"] = hist["MACD"] > hist["MACD_SIGNAL"]
-            hist["VOLUME_OK"] = hist["Volume"] > 20000
-            hist["BUY_SIGNAL"] = hist["COND_RSI"] & hist["COND_MACD"] & hist["VOLUME_OK"]
+            # A continuously rising series has RSI 100, not NaN.
+            hist.loc[(loss == 0) & (gain > 0), "RSI"] = 100.0
+            hist.loc[(loss == 0) & (gain == 0), "RSI"] = 50.0
+            ema12 = close.ewm(span=12, adjust=False).mean()
+            ema26 = close.ewm(span=26, adjust=False).mean()
+            hist["MACD"] = ema12 - ema26
+            hist["MACD_SIGNAL"] = hist["MACD"].ewm(span=9, adjust=False).mean()
+            hist["BUY_SIGNAL"] = (hist["RSI"] > 35) & (hist["MACD"] > hist["MACD_SIGNAL"]) & (hist["Volume"] > 20000)
+            # Signals formed at day D close are only executable at the next available close.
+            hist["BUY_EXEC_SIGNAL"] = hist["BUY_SIGNAL"].shift(1).fillna(False).astype(bool)
+            hist["DIP_EXEC_SIGNAL"] = hist["Close"].shift(1)
             frames[ticker] = hist
-            diagnostics.append({"ETF":ticker,"Rows":len(hist),"Buy signals":int(hist["BUY_SIGNAL"].sum())})
+            diagnostics.append({"ETF": ticker, "Rows": len(hist), "Buy signals": int(hist["BUY_SIGNAL"].sum())})
         except Exception:
             continue
     if not frames:
-        return {"error":"No selected ETF returned enough usable daily history."}
+        return {"error": "No selected ETF returned enough usable daily history."}
+
     dates = sorted(set().union(*(set(x.index) for x in frames.values())))
-    cash=float(starting_capital); positions={t:{"units":0.0,"cost":0.0,"last_buy":None,"dips":0} for t in frames}
-    dip_base=float(buy_on_dip_total); dip_extra={t:0.0 for t in frames}
-    monthly_profit=0.0; active_month=None; trades=[]; daily=[]; comp_log=[]
+    cash = float(starting_capital)
+    positions = {t: {"units": 0.0, "cost": 0.0, "last_buy": None, "dips": 0} for t in frames}
+    initial_extra = {t: 0.0 for t in frames}
+    dip_extra_per_level = {t: 0.0 for t in frames}
+    monthly_profit = 0.0
+    active_month = None
+    trades, daily, comp_log = [], [], []
+    etf_cashflows = {t: [] for t in frames}
+
+    def allocate_month_profit(month_label, profit):
+        if profit <= 0:
+            return
+        per_etf = profit / len(frames)
+        principal_per_etf = (per_etf * 0.5)
+        dip_per_etf = (per_etf * 0.5)
+        for symbol in frames:
+            # Budgets accumulate permanently; they are funded only by realised profit.
+            initial_extra[symbol] += principal_per_etf
+            dip_extra_per_level[symbol] += dip_per_etf / 5.0
+        comp_log.append({
+            "Month": str(month_label),
+            "Net realised profit (₹)": profit,
+            "Per ETF allocation (₹)": per_etf,
+            "Principal added per ETF (₹)": principal_per_etf,
+            "Dip reserve added per ETF (₹)": dip_per_etf,
+            "Extra per dip level per ETF (₹)": dip_per_etf / 5.0
+        })
+
     for day in dates:
-        month=pd.Timestamp(day).to_period('M')
-        if active_month is None: active_month=month
+        month = pd.Timestamp(day).to_period("M")
+        if active_month is None:
+            active_month = month
         elif month != active_month:
-            if monthly_profit > 0:
-                # Distribute realised profit equally across the full selected ETF universe.
-                share=monthly_profit/len(frames); principal_share=share*0.5; dip_share=share*0.5
-                for t in frames: dip_extra[t] += dip_share/5.0
-                comp_log.append({"Month":str(active_month),"Realised profit (₹)":monthly_profit,
-                                 "Per ETF share (₹)":share,"Principal retained (₹)":principal_share,
-                                 "Dip allocation per ETF (₹)":dip_share,"Extra per dip level per ETF (₹)":dip_share/5.0})
-            monthly_profit=0.0; active_month=month
-        # Process exits first; at most one whole ETF position can be sold per trading day.
-        eligible=[]
-        sold_today=set()
-        for t,h in frames.items():
-            if day not in h.index or positions[t]["units"]<=0: continue
-            price=float(h.loc[day,"Close"]); pos=positions[t]; avg=pos["cost"]/pos["units"]
-            pct=price/avg-1
-            if pct >= 0.04: eligible.append((pct,t,price))
+            allocate_month_profit(active_month, monthly_profit)
+            monthly_profit = 0.0
+            active_month = month
+
+        # Sell at today's close if the close is at least 4% above weighted average cost.
+        eligible = []
+        sold_today = set()
+        for ticker, hist in frames.items():
+            if day not in hist.index or positions[ticker]["units"] <= 0:
+                continue
+            price = float(hist.loc[day, "Close"])
+            pos = positions[ticker]
+            avg_cost = pos["cost"] / pos["units"]
+            pct_gain = price / avg_cost - 1.0
+            if pct_gain >= 0.04:
+                eligible.append((pct_gain, ticker, price))
         if eligible:
-            pct,t,price=max(eligible,key=lambda x:x[0])
-            pos=positions[t]; proceeds=pos["units"]*price; pnl=proceeds-pos["cost"]
-            cash+=proceeds; monthly_profit+=pnl
-            sold_today.add(t)
-            trades.append({"Date":day,"ETF":t,"Action":"SELL ALL","Price (₹)":price,"Units":pos["units"],
-                           "Amount (₹)":proceeds,"Realised P&L (₹)":pnl,"Return %":pct*100,"Reason":"4%+ target; highest eligible return selected; one ETF sale per day"})
-            positions[t]={"units":0.0,"cost":0.0,"last_buy":None,"dips":0}
-        # Entries and averaging, only on daily bars and only with available cash.
-        for t,h in frames.items():
-            if day not in h.index or t in sold_today: continue
-            price=float(h.loc[day,"Close"]); pos=positions[t]
-            if pos["units"]>0 and pos["dips"]<5 and pos["last_buy"] is not None and price<=pos["last_buy"]*0.95:
-                amount=min(float(buy_on_dip_total)+dip_extra[t],cash)
-                if amount>0:
-                    units=amount/price; cash-=amount; pos["units"]+=units; pos["cost"]+=amount
-                    pos["last_buy"]=price; pos["dips"]+=1
-                    trades.append({"Date":day,"ETF":t,"Action":f"DIP BUY {pos['dips']}/5","Price (₹)":price,"Units":units,"Amount (₹)":amount,"Realised P&L (₹)":0.0,"Reason":"5% below previous buy price"})
-            elif pos["units"]==0 and bool(h.loc[day,"BUY_SIGNAL"]):
-                # Every new ETF position starts at exactly the configured initial amount.
-                amount=min(float(initial_trade_amount),cash)
-                if amount>0:
-                    units=amount/price; cash-=amount; positions[t]={"units":units,"cost":amount,"last_buy":price,"dips":0}
-                    trades.append({"Date":day,"ETF":t,"Action":"INITIAL BUY","Price (₹)":price,"Units":units,"Amount (₹)":amount,"Realised P&L (₹)":0.0,"Reason":"RSI >35 + MACD bullish + daily volume >20,000"})
-        holdings=0.0
-        for t,pos in positions.items():
-            if pos["units"]>0:
-                hist=frames[t]; prior=hist.loc[:day,"Close"].dropna()
-                if len(prior): holdings+=pos["units"]*float(prior.iloc[-1])
-        daily.append({"Date":day,"Cash (₹)":cash,"Holdings (₹)":holdings,"Portfolio Value (₹)":cash+holdings})
-    # Apply final calendar month's profit to the compounding ledger, even if no next month exists.
-    if monthly_profit>0:
-        share=monthly_profit/len(frames); dip_share=share*0.5
-        comp_log.append({"Month":str(active_month),"Realised profit (₹)":monthly_profit,"Per ETF share (₹)":share,
-                         "Principal retained (₹)":share*0.5,"Dip allocation per ETF (₹)":dip_share,
-                         "Extra per dip level per ETF (₹)":dip_share/5.0})
-    trade_df=pd.DataFrame(trades); daily_df=pd.DataFrame(daily); open_rows=[]
-    for t,pos in positions.items():
-        if pos["units"]>0:
-            last=float(frames[t]["Close"].dropna().iloc[-1]); mv=pos["units"]*last
-            open_rows.append({"ETF":t,"Units":pos["units"],"Invested (₹)":pos["cost"],"Market value (₹)":mv,
-                              "Unrealised P&L (₹)":mv-pos["cost"],"Dip buys used":pos["dips"]})
-    open_df=pd.DataFrame(open_rows); realised=float(trade_df.loc[trade_df["Action"].str.startswith("SELL"),"Realised P&L (₹)"].sum()) if not trade_df.empty else 0.0
-    unrealised=float(open_df["Unrealised P&L (₹)"].sum()) if not open_df.empty else 0.0
-    final_value=float(daily_df["Portfolio Value (₹)"].iloc[-1]); net=realised+unrealised
-    years=max((pd.Timestamp(daily_df["Date"].iloc[-1])-pd.Timestamp(daily_df["Date"].iloc[0])).days/365.25,1/365.25)
-    total_return=final_value/float(starting_capital)-1 if starting_capital else 0.0
-    cagr=(final_value/float(starting_capital))**(1/years)-1 if final_value>0 and starting_capital>0 else -1.0
-    completed=int(trade_df["Action"].str.startswith("SELL").sum()) if not trade_df.empty else 0
-    buys=int(trade_df["Action"].str.contains("BUY").sum()) if not trade_df.empty else 0
-    invested=float(open_df["Invested (₹)"].sum()) if not open_df.empty else 0.0
-    return {"trades":trade_df,"daily":daily_df,"open":open_df,"compounding":pd.DataFrame(comp_log),
-            "starting_capital":float(starting_capital),"final_value":final_value,"total_return":total_return,
-            "cagr":cagr,"realised_pnl":realised,"unrealised_pnl":unrealised,"net_pnl":net,
-            "completed_trades":completed,"buy_executions":buys,"open_positions":len(open_rows),"open_invested":invested,
-            "diagnostics":pd.DataFrame(diagnostics),"symbols_requested":len(tickers),"symbols_tested":len(frames),
-            "data_start":min(x.index.min() for x in frames.values()),"data_end":max(x.index.max() for x in frames.values())}
+            pct_gain, ticker, price = max(eligible, key=lambda x: x[0])
+            pos = positions[ticker]
+            proceeds = pos["units"] * price
+            pnl = proceeds - pos["cost"]
+            cash += proceeds
+            monthly_profit += pnl
+            sold_today.add(ticker)
+            trades.append({
+                "Date": day, "ETF": ticker, "Action": "SELL ALL", "Price (₹)": price,
+                "Units": pos["units"], "Amount (₹)": proceeds, "Realised P&L (₹)": pnl,
+                "Return %": pct_gain * 100,
+                "Reason": "Daily close >= 4% above weighted average cost; highest eligible return; one sale/day"
+            })
+            etf_cashflows[ticker].append((pd.Timestamp(day), proceeds))
+            positions[ticker] = {"units": 0.0, "cost": 0.0, "last_buy": None, "dips": 0}
+
+        # Buy/dip signals are checked using the prior session close and filled at today's close.
+        for ticker, hist in frames.items():
+            if day not in hist.index or ticker in sold_today:
+                continue
+            row = hist.loc[day]
+            price = float(row["Close"])
+            pos = positions[ticker]
+            prior_close = row["DIP_EXEC_SIGNAL"]
+
+            if pos["units"] > 0:
+                if (pos["dips"] < 5 and pos["last_buy"] is not None
+                        and pd.notna(prior_close)
+                        and float(prior_close) <= pos["last_buy"] * 0.95):
+                    amount = float(buy_on_dip_total) + dip_extra_per_level[ticker]
+                    if cash >= amount and amount > 0:
+                        units = amount / price
+                        cash -= amount
+                        pos["units"] += units
+                        pos["cost"] += amount
+                        pos["last_buy"] = price
+                        pos["dips"] += 1
+                        trades.append({
+                            "Date": day, "ETF": ticker, "Action": f"DIP BUY {pos['dips']}/5",
+                            "Price (₹)": price, "Units": units, "Amount (₹)": amount,
+                            "Realised P&L (₹)": 0.0, "Reason": "Previous session close was 5% or more below previous buy price"
+                        })
+                        etf_cashflows[ticker].append((pd.Timestamp(day), -amount))
+            elif bool(row["BUY_EXEC_SIGNAL"]):
+                amount = float(initial_trade_amount) + initial_extra[ticker]
+                # Do not silently turn a fixed-size order into a smaller partial buy.
+                if cash >= amount and amount > 0:
+                    units = amount / price
+                    cash -= amount
+                    positions[ticker] = {"units": units, "cost": amount, "last_buy": price, "dips": 0}
+                    trades.append({
+                        "Date": day, "ETF": ticker, "Action": "INITIAL BUY", "Price (₹)": price,
+                        "Units": units, "Amount (₹)": amount, "Realised P&L (₹)": 0.0,
+                        "Reason": "Previous session: RSI >35 + MACD bullish + daily volume >20,000"
+                    })
+                    etf_cashflows[ticker].append((pd.Timestamp(day), -amount))
+
+        holdings = 0.0
+        for ticker, pos in positions.items():
+            if pos["units"] > 0:
+                prior = frames[ticker].loc[:day, "Close"].dropna()
+                if len(prior):
+                    holdings += pos["units"] * float(prior.iloc[-1])
+        daily.append({"Date": day, "Cash (₹)": cash, "Holdings (₹)": holdings,
+                      "Portfolio Value (₹)": cash + holdings})
+
+    # Record the last month's allocation in the report; it affects future buys, not past trades.
+    allocate_month_profit(active_month, monthly_profit)
+
+    trade_df = pd.DataFrame(trades)
+    daily_df = pd.DataFrame(daily)
+    open_rows = []
+    etf_summary = []
+    end_date_actual = pd.Timestamp(daily_df["Date"].iloc[-1])
+    for ticker, pos in positions.items():
+        last_price = float(frames[ticker]["Close"].dropna().iloc[-1])
+        market_value = pos["units"] * last_price
+        if pos["units"] > 0:
+            open_rows.append({
+                "ETF": ticker, "Units": pos["units"], "Invested (₹)": pos["cost"],
+                "Market value (₹)": market_value, "Unrealised P&L (₹)": market_value - pos["cost"],
+                "Dip buys used": pos["dips"]
+            })
+
+        ticker_trades = trade_df[trade_df["ETF"] == ticker] if not trade_df.empty else pd.DataFrame()
+        realised_etf = float(ticker_trades.loc[ticker_trades["Action"].str.startswith("SELL"), "Realised P&L (₹)"].sum()) if not ticker_trades.empty else 0.0
+        unrealised_etf = market_value - pos["cost"] if pos["units"] > 0 else 0.0
+        cashflows = etf_cashflows[ticker][:]
+        if pos["units"] > 0:
+            cashflows.append((end_date_actual, market_value))
+        # Money-weighted annualised return (XIRR-style) from dated buys, sells and ending marked value.
+        etf_cagr = None
+        if len(cashflows) >= 2:
+            origin = min(d for d, _ in cashflows)
+            dated = [( (d - origin).days / 365.25, amount) for d, amount in cashflows]
+            if any(a < 0 for _, a in dated) and any(a > 0 for _, a in dated):
+                def npv(rate):
+                    return sum(amount / ((1.0 + rate) ** years) for years, amount in dated)
+                lo, hi = -0.999, 10.0
+                try:
+                    if npv(lo) * npv(hi) <= 0:
+                        for _ in range(120):
+                            mid = (lo + hi) / 2
+                            if npv(lo) * npv(mid) <= 0:
+                                hi = mid
+                            else:
+                                lo = mid
+                        etf_cagr = (lo + hi) / 2
+                except (OverflowError, ZeroDivisionError):
+                    etf_cagr = None
+        etf_summary.append({
+            "ETF": ticker, "Realised Profit (₹)": realised_etf,
+            "Unrealised P&L (₹)": unrealised_etf,
+            "Total P&L (₹)": realised_etf + unrealised_etf,
+            "CAGR / Annualised XIRR (%)": etf_cagr * 100 if etf_cagr is not None else np.nan
+        })
+
+    open_df = pd.DataFrame(open_rows)
+    etf_summary_df = pd.DataFrame(etf_summary).sort_values("Total P&L (₹)", ascending=False)
+    realised = float(trade_df.loc[trade_df["Action"].str.startswith("SELL"), "Realised P&L (₹)"].sum()) if not trade_df.empty else 0.0
+    unrealised = float(open_df["Unrealised P&L (₹)"].sum()) if not open_df.empty else 0.0
+    final_value = float(daily_df["Portfolio Value (₹)"].iloc[-1])
+    net = realised + unrealised
+    years = max((pd.Timestamp(daily_df["Date"].iloc[-1]) - pd.Timestamp(daily_df["Date"].iloc[0])).days / 365.25, 1/365.25)
+    total_return = final_value / float(starting_capital) - 1 if starting_capital else 0.0
+    cagr = (final_value / float(starting_capital)) ** (1 / years) - 1 if final_value > 0 and starting_capital > 0 else -1.0
+    completed = int(trade_df["Action"].str.startswith("SELL").sum()) if not trade_df.empty else 0
+    buys = int(trade_df["Action"].str.contains("BUY").sum()) if not trade_df.empty else 0
+    invested = float(open_df["Invested (₹)"].sum()) if not open_df.empty else 0.0
+
+    # Accounting reconciliation: cash plus marked holdings must equal final portfolio value.
+    last_row = daily_df.iloc[-1]
+    reconciliation_ok = abs((float(last_row["Cash (₹)"]) + float(last_row["Holdings (₹)"])) - final_value) < 0.01
+    return {
+        "trades": trade_df, "daily": daily_df, "open": open_df,
+        "compounding": pd.DataFrame(comp_log), "etf_summary": etf_summary_df,
+        "starting_capital": float(starting_capital), "final_value": final_value,
+        "total_return": total_return, "cagr": cagr, "realised_pnl": realised,
+        "unrealised_pnl": unrealised, "net_pnl": net,
+        "completed_trades": completed, "buy_executions": buys,
+        "open_positions": len(open_rows), "open_invested": invested,
+        "diagnostics": pd.DataFrame(diagnostics), "symbols_requested": len(tickers),
+        "symbols_tested": len(frames), "data_start": min(x.index.min() for x in frames.values()),
+        "data_end": max(x.index.max() for x in frames.values()),
+        "accounting_reconciliation_ok": reconciliation_ok
+    }
 
 
 overview_tab, stocks_tab, etfs_tab, crypto_tab, etf_algo_tab = st.tabs(["Overview", "Stocks", "ETFs", "Crypto", "ETF Algo Trading"] )
@@ -1380,9 +1512,9 @@ with etf_algo_tab:
         initial_trade_amount = st.number_input("Initial trade amount per ETF (₹)", min_value=100, max_value=1000000, value=5000, step=500, key="etf_initial_trade_amount")
     with amount_col2:
         buy_on_dip_total = st.number_input("Total Buy on Dip reserve per ETF (₹)", min_value=100, max_value=1000000, value=1000, step=100, key="etf_buy_on_dip_total")
-    st.caption(f"Each of 5 dip buys starts at ₹{buy_on_dip_total:,.2f}. Monthly realised profit is shared equally across selected ETFs: 50% retained as principal and 50% added to dip reserves, split across 5 dip levels.")
+    st.caption(f"Each of 5 dip buys starts at ₹{buy_on_dip_total:,.2f}. Monthly realised profit is shared equally across selected ETFs: 50% cumulatively increases each ETF’s future initial-buy budget and 50% cumulatively increases its dip budgets, split across 5 levels.")
     st.markdown("**Backtest rules**")
-    st.markdown(f"- Initial buy ₹{initial_trade_amount:,.0f} per ETF; max 40 selected ETFs.\n- Buy on dip ₹{buy_on_dip_total:,.0f} after each 5% fall from previous buy; maximum 5 dips.\n- Entry: RSI >35 AND MACD bullish AND daily volume >20,000.\n- Exit: 4% or higher over weighted average cost. Only one ETF may be sold per trading day; highest profit percentage gets priority.\n- Monthly realised profit: equally divided across selected ETFs, 50% retained as principal and 50% allocated to dip reserve, split across five dip levels.\n- Daily historical candles; no intraday fills, brokerage, taxes or slippage modelled.")
+    st.markdown(f"- Initial buy ₹{initial_trade_amount:,.0f} per ETF; max 40 selected ETFs.\n- Buy on dip ₹{buy_on_dip_total:,.0f} after each 5% fall from previous buy; maximum 5 dips.\n- Entry: RSI >35 AND MACD bullish AND daily volume >20,000.\n- Exit: 4% or higher over weighted average cost. Only one ETF may be sold per trading day; highest profit percentage gets priority.\n- Monthly realised profit: equally divided across selected ETFs, 50% retained as principal and 50% allocated to dip reserve, split across five dip levels.\n- Signal after day D close; buys execute at the next available trading day close. Sell at the day’s close once the 4% target is met. No brokerage, taxes or slippage modelled.")
     if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
         if bt_start >= bt_end:
             st.error("Start date must be earlier than end date.")
@@ -1425,7 +1557,22 @@ with etf_algo_tab:
                 st.dataframe(result['compounding'].style.format({c:"₹{:,.2f}" for c in result['compounding'].columns if c != 'Month'}),use_container_width=True,hide_index=True)
             if not result['trades'].empty:
                 st.download_button("Download trade history CSV",result['trades'].to_csv(index=False).encode('utf-8'),"etf_trade_history.csv","text/csv")
-            st.caption("Simulation uses daily adjusted closing prices. One full ETF sale maximum per trading day; among eligible ETFs, the highest profit percentage is sold first. Brokerage, taxes, spread and slippage are not modelled. CAGR is annualised from the tested date range.")
+            if not result.get("etf_summary", pd.DataFrame()).empty:
+                st.markdown("### ETF-wise performance — complete backtest")
+                st.dataframe(
+                    result["etf_summary"].style.format({
+                        "Realised Profit (₹)": "₹{:,.2f}",
+                        "Unrealised P&L (₹)": "₹{:,.2f}",
+                        "Total P&L (₹)": "₹{:,.2f}",
+                        "CAGR / Annualised XIRR (%)": "{:.2f}%"
+                    }, na_rep="N/A"),
+                    use_container_width=True, hide_index=True
+                )
+            if result.get("accounting_reconciliation_ok"):
+                st.caption("Accounting check: cash + open holdings reconciles to final portfolio value.")
+            else:
+                st.error("Accounting reconciliation failed. Please do not rely on this backtest result.")
+            st.caption("Signals are formed after the previous session close; entries execute at the next available session close. Exits use the current session close. One full ETF sale maximum per trading day; highest eligible return gets priority. ETF-wise annualised return is money-weighted (XIRR-style) using dated buys, sells and end-date market value. Brokerage, taxes, spread and slippage are not modelled.")
 
     else:
         st.info("Choose ETFs and a historical date range, then run the backtest. The system will only simulate trades; it will not place real orders.")
