@@ -930,17 +930,18 @@ def _etf_rsi(close, period=14):
     return 100 - (100 / (1 + rs))
 
 
-def _etf_next_trade_budgets(previous_initial_budget, base_dip, realised_profit):
-    """Roll forward the prior initial budget; split positive realised profit 50/50.
+def _etf_month_end_budget_allocation(month_net_realised_profit, etf_count, base_dip):
+    """Allocate monthly net realised P&L equally across selected ETFs.
 
-    Half the profit increases the next initial-buy budget cumulatively. The other
-    half is divided equally across five fresh dip tranches. Unused old dip
-    tranches are discarded and never carried into the next trade.
+    Positive net profit is split 50/50: half to each ETF's next initial budget,
+    half equally across that ETF's five dip tranches. A net loss creates no
+    additional budget; it is retained in the monthly ledger as a loss.
     """
-    profit = max(0.0, float(realised_profit))
-    initial = float(previous_initial_budget) + profit * 0.5
-    dip_each = float(base_dip) + (profit * 0.5) / 5.0
-    return initial, [dip_each for _ in range(5)]
+    profit = max(0.0, float(month_net_realised_profit))
+    count = max(1, int(etf_count))
+    per_etf_initial = (profit * 0.5) / count
+    per_etf_dip_each = (profit * 0.5) / count / 5.0
+    return per_etf_initial, per_etf_dip_each
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -1015,14 +1016,19 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     cash = trading_capital
     positions = {t: {"units": 0.0, "cost": 0.0, "last_buy": None, "dips": 0,
                      "initial_budget": 0.0} for t in frames}
-    # Per ETF, the initial-buy budget compounds cumulatively: next initial
-    # budget = this trade's initial budget + 50% of its positive realised profit.
-    # The other 50% of profit is split across five fresh dip tranches, each
-    # starting from the configured base dip amount. Unused dip tranches are
-    # discarded at sale; returned principal is not counted as profit.
-    principal_budget = {t: float(initial_trade_amount) for t in tickers}
-    dip_budget_per_level = {t: [float(buy_on_dip_total) for _ in range(5)] for t in tickers}
-    trades, daily, comp_log = [], [], []
+    # Budgets change only at month-end. Completed trades are recorded immediately,
+    # but their P&L is pooled and allocated after the final trading session of each month.
+    principal_budget = {t: float(initial_trade_amount) for t in frames}
+    dip_budget_per_level = {t: [float(buy_on_dip_total) for _ in range(5)] for t in frames}
+    pending_initial_add = {t: 0.0 for t in frames}
+    pending_dip_add_each = {t: 0.0 for t in frames}
+    trades, daily, comp_log, monthly_comp_log = [], [], [], []
+    # ETF-wise carry-forward is an attribution ledger, not an extra cash balance.
+    # Actual deployable capital is allocated only once by the portfolio month-end 50/50 rule.
+    month_realised_pnl = 0.0
+    month_realised_by_etf = {t: 0.0 for t in frames}
+    etf_profit_carry_forward = {t: 0.0 for t in frames}
+    etf_profit_ledger = []
     etf_cashflows = {t: [] for t in frames}
 
     for day in dates:
@@ -1045,28 +1051,30 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             proceeds = pos["units"] * price
             pnl = proceeds - pos["cost"]
             cash += proceeds
-            # Reset this ETF's next trade budget from its own realised profit.
-            # Sale proceeds/principal return to cash; only positive P&L compounds.
-            profit_for_compounding = max(0.0, float(pnl))
-            principal_profit_share = profit_for_compounding * 0.5
-            dip_profit_share = profit_for_compounding * 0.5
-            unused_dip_discarded = sum(dip_budget_per_level[ticker])
+            # Record P&L now; do not compound until month-end.
+            month_realised_pnl += float(pnl)
+            month_realised_by_etf[ticker] += float(pnl)
+            etf_profit_carry_forward[ticker] += float(pnl)
+            etf_profit_ledger.append({
+                "Date": day, "ETF": ticker,
+                "Trade realised P&L (₹)": float(pnl),
+                "ETF cumulative carry-forward P&L (₹)": float(etf_profit_carry_forward[ticker]),
+                "Accounting treatment": "Attributed to this ETF; deployable budget allocated once at portfolio month-end"
+            })
             previous_initial_budget = float(pos.get("initial_budget", initial_trade_amount))
-            next_initial_budget, next_dip_budgets = _etf_next_trade_budgets(
-                previous_initial_budget, buy_on_dip_total, pnl
-            )
-            next_dip_tranche = next_dip_budgets[0]
-            principal_budget[ticker] = next_initial_budget
-            dip_budget_per_level[ticker] = next_dip_budgets
+            unused_dip_discarded = sum(dip_budget_per_level[ticker])
+            # Replenish this ETF's next-cycle base budgets. Month-end allocations
+            # are applied separately, including when this ETF still has an open position.
+            principal_budget[ticker] = previous_initial_budget + pending_initial_add[ticker]
+            dip_budget_per_level[ticker] = [float(buy_on_dip_total) + pending_dip_add_each[ticker] for _ in range(5)]
+            pending_initial_add[ticker] = 0.0
+            pending_dip_add_each[ticker] = 0.0
             comp_log.append({
                 "Date": day, "ETF": ticker,
-                "Previous initial buy budget (₹)": previous_initial_budget,
-                "Realised profit (₹)": float(pnl),
-                "Profit added to next initial buy (50%) (₹)": principal_profit_share,
-                "Profit added to dip budget (50%) (₹)": dip_profit_share,
-                "Next initial buy budget (₹)": next_initial_budget,
-                "Next dip budget per level (₹)": next_dip_tranche,
-                "Unused dip budget discarded (₹)": unused_dip_discarded
+                "Trade initial budget (₹)": previous_initial_budget,
+                "Trade realised P&L (₹)": float(pnl),
+                "Month-end compounding applied": "Pending",
+                "Unused dip budget not carried (₹)": unused_dip_discarded
             })
             sold_today.add(ticker)
             trades.append({
@@ -1131,6 +1139,40 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                     holdings += pos["units"] * float(prior.iloc[-1])
         daily.append({"Date": day, "Cash (₹)": cash, "Protected Reserve (₹)": cash_reserve, "Holdings (₹)": holdings,
                       "Portfolio Value (₹)": cash + cash_reserve + holdings})
+
+        # Month closes when the next simulated session belongs to a new month,
+        # or on the final session. Apply this month's net realised P&L to next month.
+        day_month = pd.Timestamp(day).to_period("M")
+        next_day_month = None
+        day_position = dates.index(day)
+        if day_position + 1 < len(dates):
+            next_day_month = pd.Timestamp(dates[day_position + 1]).to_period("M")
+        if next_day_month != day_month:
+            per_etf_initial, per_etf_dip_each = _etf_month_end_budget_allocation(
+                month_realised_pnl, len(frames), buy_on_dip_total
+            )
+            for etf in frames:
+                if positions[etf]["units"] > 0:
+                    pending_initial_add[etf] += per_etf_initial
+                    pending_dip_add_each[etf] += per_etf_dip_each
+                else:
+                    principal_budget[etf] += per_etf_initial
+                    dip_budget_per_level[etf] = [x + per_etf_dip_each for x in dip_budget_per_level[etf]]
+            monthly_comp_log.append({
+                "Month": str(day_month), "Net realised P&L (₹)": month_realised_pnl,
+                "Compounding profit eligible (₹)": max(0.0, month_realised_pnl),
+                "Portfolio initial-buy allocation (₹)": max(0.0, month_realised_pnl) * 0.5,
+                "Portfolio dip allocation (₹)": max(0.0, month_realised_pnl) * 0.5,
+                "Initial-buy allocation per ETF (₹)": per_etf_initial,
+                "Dip allocation per ETF (₹)": per_etf_dip_each * 5,
+                "Dip allocation per level per ETF (₹)": per_etf_dip_each,
+                "ETFs in allocation pool": len(frames),
+                "ETF-wise profit attribution (₹)": "; ".join(
+                    f"{etf}: {value:.2f}" for etf, value in month_realised_by_etf.items() if abs(value) > 1e-9
+                ) or "No completed trades"
+            })
+            month_realised_pnl = 0.0
+            month_realised_by_etf = {t: 0.0 for t in frames}
 
     trade_df = pd.DataFrame(trades)
     daily_df = pd.DataFrame(daily)
@@ -1216,7 +1258,8 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     reconciliation_ok = cash_holdings_ok and profit_reconciliation_ok
     return {
         "trades": trade_df, "daily": daily_df, "open": open_df,
-        "compounding": pd.DataFrame(comp_log), "etf_summary": etf_summary_df,
+        "compounding": pd.DataFrame(comp_log), "monthly_compounding": pd.DataFrame(monthly_comp_log),
+        "etf_profit_carry_forward": pd.DataFrame(etf_profit_ledger), "etf_summary": etf_summary_df,
         "monthly_successful_trades": monthly_successful,
         "starting_capital": float(starting_capital), "protected_cash_reserve": cash_reserve, "trading_capital": trading_capital, "final_value": final_value,
         "total_return": total_return, "cagr": cagr, "realised_pnl": realised,
@@ -1556,9 +1599,9 @@ with etf_algo_tab:
         initial_trade_amount = st.number_input("Initial trade amount per ETF (₹)", min_value=100, max_value=1000000, value=5000, step=500, key="etf_initial_trade_amount")
     with amount_col2:
         buy_on_dip_total = st.number_input("Buy amount per dip level (₹)", min_value=100, max_value=1000000, value=1000, step=100, key="etf_buy_on_dip_total")
-    st.caption(f"₹1,00,000 is permanently protected as cash reserve. Only ₹{bt_capital-100000:,.0f} is available for trading. Each ETF starts with ₹{initial_trade_amount:,.0f} initial-buy budget and 5 dip tranches of ₹{buy_on_dip_total:,.0f} each. After each completed sale, 50% of positive realised profit is added to that ETF’s previous initial-buy budget (cumulative); the other 50% is split equally across 5 fresh dip tranches on top of the base amount. Unused dip budget is discarded. Returned principal is not profit. No new capital is added.")
+    st.caption(f"₹1,00,000 is permanently protected as cash reserve. Only ₹{bt_capital-100000:,.0f} is available for trading. Each ETF starts with ₹{initial_trade_amount:,.0f} initial-buy budget and 5 dip tranches of ₹{buy_on_dip_total:,.0f} each. Every completed trade is recorded immediately. Each ETF gets 100% attribution of its own realised P&L in a separate carry-forward ledger, but this ledger is not extra cash and is never counted twice. At month-end, portfolio net realised P&L is pooled once; 50% is allocated equally to next initial-buy budgets and 50% equally across five dip tranches. Unused dip tranches are not carried forward. Returned principal is not profit. No new capital is added.")
     st.markdown("**Backtest rules**")
-    st.markdown(f"- Initial buy ₹{initial_trade_amount:,.0f} per ETF; max 40 selected ETFs.\n- Buy on dip ₹{buy_on_dip_total:,.0f} per level after each 5% fall from previous buy; maximum 5 dips (₹{buy_on_dip_total*5:,.0f} initial dip reserve per ETF).\n- Entry: RSI >35 AND daily volume >20,000. MACD condition removed.\n- Exit: 4% or higher over weighted average cost. Only one ETF may be sold per trading day; highest profit percentage gets priority.\n- ₹1,00,000 is permanently protected. Every new trade cycle for an ETF starts with the configured initial base amount and five configured dip tranches. After that ETF's position is fully sold, only positive realised profit from that trade is compounded: 50% is added to the next initial-buy budget and 50% is split equally across the next five dip tranches. Unused dip budget from the completed trade is discarded (not carried into the next trade). Returned sale principal goes back to cash and is not counted as profit. No monthly redistribution across ETFs and no new capital is added.\n- Signal after day D close; buys execute at the next available trading day close. Sell at the day’s close once the 4% target is met. No brokerage, taxes or slippage modelled.")
+    st.markdown(f"- Initial buy ₹{initial_trade_amount:,.0f} per ETF; max 40 selected ETFs.\n- Buy on dip ₹{buy_on_dip_total:,.0f} per level after each 5% fall from previous buy; maximum 5 dips (₹{buy_on_dip_total*5:,.0f} initial dip reserve per ETF).\n- Entry: RSI >35 AND daily volume >20,000. MACD condition removed.\n- Exit: 4% or higher over weighted average cost. Only one ETF may be sold per trading day; highest profit percentage gets priority.\n- ₹1,00,000 is permanently protected. Every trade's realised P&L is recorded at sale, but no trade-level reinvestment occurs. Each ETF's 100% realised P&L is attributed to that ETF in a separate ledger, without creating duplicate cash. At month-end, net realised P&L across selected ETFs is pooled exactly once; if positive, 50% is allocated equally across selected ETFs' next initial-buy budgets and 50% equally across their five next dip tranches. A monthly net loss offsets that month's profits and produces no additional budget. Unused dip tranches from a completed trade are not carried forward. Returned sale principal is not profit. No new capital is added.\n- Signal after day D close; buys execute at the next available trading day close. Sell at the day’s close once the 4% target is met. No brokerage, taxes or slippage modelled.")
     if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
         if bt_start >= bt_end:
             st.error("Start date must be earlier than end date.")
@@ -1600,8 +1643,8 @@ with etf_algo_tab:
                 st.markdown("### Monthly Successful Trades")
                 st.dataframe(result["monthly_successful_trades"], use_container_width=True, hide_index=True)
             if not result['compounding'].empty:
-                st.markdown("### Trade-wise profit reinvestment")
-                st.caption("After each completed ETF sale, the next initial-buy budget equals the previous initial-buy budget plus 50% of that trade's positive realised profit. The other 50% is divided equally across five fresh dip tranches, added to the base dip amount. Unused dip budget is discarded. Returned sale principal is not treated as profit. ETF Algo entry uses RSI >35 and volume >20,000 only; MACD is excluded.")
+                st.markdown("### Trade-wise realised Profit/Loss Ledger")
+                st.caption("Each completed trade is recorded immediately. Profit is not reinvested at trade close; monthly compounding is applied only at month-end.")
                 compounding_df = result['compounding'].copy()
                 # Format only numeric columns; Date and ETF are text/date fields.
                 currency_columns = compounding_df.select_dtypes(include=["number"]).columns.tolist()
@@ -1609,6 +1652,16 @@ with etf_algo_tab:
                     compounding_df.style.format({c: "₹{:,.2f}" for c in currency_columns}),
                     use_container_width=True, hide_index=True
                 )
+            if not result.get("etf_profit_carry_forward", pd.DataFrame()).empty:
+                st.markdown("### ETF-wise Profit Carry-Forward Ledger")
+                st.caption("Each ETF retains 100% attribution of its realised trade P&L. This is a tracking ledger, not extra cash: the same profit enters the portfolio month-end 50/50 allocation only once.")
+                etf_carry_df = result["etf_profit_carry_forward"].copy()
+                st.dataframe(etf_carry_df.style.format({c: "₹{:,.2f}" for c in etf_carry_df.select_dtypes(include=["number"]).columns}), use_container_width=True, hide_index=True)
+            if not result.get("monthly_compounding", pd.DataFrame()).empty:
+                st.markdown("### Month-end Compounding Ledger")
+                monthly_df = result["monthly_compounding"].copy()
+                money_cols = monthly_df.select_dtypes(include=["number"]).columns.tolist()
+                st.dataframe(monthly_df.style.format({c: "₹{:,.2f}" for c in money_cols}), use_container_width=True, hide_index=True)
             if not result['trades'].empty:
                 st.download_button("Download trade history CSV",result['trades'].to_csv(index=False).encode('utf-8'),"etf_trade_history.csv","text/csv")
             if not result.get("etf_summary", pd.DataFrame()).empty:
