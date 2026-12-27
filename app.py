@@ -943,6 +943,9 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     if len(symbols) > 40:
         return {"error": "Maximum 40 ETFs can be selected."}
     tickers = list(dict.fromkeys(str(x) for x in symbols))
+    seed_budget_required = len(tickers) * (float(initial_trade_amount) + 5.0 * float(buy_on_dip_total))
+    if seed_budget_required > float(starting_capital) + 0.01:
+        return {"error": f"Initial + five dip-level budgets require ₹{seed_budget_required:,.2f}, which exceeds starting capital ₹{float(starting_capital):,.2f}. Reduce the per-ETF budgets or select fewer ETFs."}
     raw = yf.download(tickers=tickers, start=start_date, end=end_date, auto_adjust=True,
                       group_by="ticker", progress=False, threads=True, timeout=25)
     if raw is None or raw.empty:
@@ -996,34 +999,37 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     dates = sorted(set().union(*(set(x.index) for x in frames.values())))
     cash = float(starting_capital)
     positions = {t: {"units": 0.0, "cost": 0.0, "last_buy": None, "dips": 0} for t in frames}
-    # Keep compounding budgets for every approved/selected ETF, including any
-    # symbol whose historical data could not be loaded in this run.
-    initial_extra = {t: 0.0 for t in tickers}
-    dip_extra_per_level = {t: 0.0 for t in tickers}
+    # Budgets are funded once from starting capital: one initial-buy tranche
+    # and five dip tranches per approved ETF. Unused balances are swept monthly
+    # into a pool and redistributed 50/50; no new capital is created.
+    principal_budget = {t: float(initial_trade_amount) for t in tickers}
+    dip_budget_per_level = {t: [float(buy_on_dip_total) for _ in range(5)] for t in tickers}
     monthly_profit = 0.0
     active_month = None
     trades, daily, comp_log = [], [], []
     etf_cashflows = {t: [] for t in frames}
 
-    def allocate_month_profit(month_label, profit):
-        if profit <= 0:
-            return
-        # User rule: share realised monthly profit across the full approved list,
-        # not only ETFs whose price history happened to download successfully.
-        per_etf = profit / len(tickers)
-        principal_per_etf = (per_etf * 0.5)
-        dip_per_etf = (per_etf * 0.5)
+    def allocate_month_pool(month_label, realised_profit):
+        # Sweep every unspent budget exactly once. The same rupee is never
+        # counted again in a later month after it has been redistributed.
+        unused_principal = sum(principal_budget.values())
+        unused_dip = sum(sum(levels) for levels in dip_budget_per_level.values())
+        pool = unused_principal + unused_dip + max(0.0, float(realised_profit))
+        principal_per_etf = (pool * 0.5) / len(tickers)
+        dip_per_level_per_etf = (pool * 0.5) / len(tickers) / 5.0
         for symbol in tickers:
-            # Budgets accumulate permanently; they are funded only by realised profit.
-            initial_extra[symbol] += principal_per_etf
-            dip_extra_per_level[symbol] += dip_per_etf / 5.0
+            principal_budget[symbol] = principal_per_etf
+            dip_budget_per_level[symbol] = [dip_per_level_per_etf for _ in range(5)]
         comp_log.append({
             "Month": str(month_label),
-            "Net realised profit (₹)": profit,
-            "Per ETF allocation (₹)": per_etf,
+            "Unused initial budget (₹)": unused_principal,
+            "Unused dip budget (₹)": unused_dip,
+            "Net realised profit (₹)": float(realised_profit),
+            "Total redistribution pool (₹)": pool,
+            "Principal pool (50%) (₹)": pool * 0.5,
+            "Dip pool (50%) (₹)": pool * 0.5,
             "Principal added per ETF (₹)": principal_per_etf,
-            "Dip reserve added per ETF (₹)": dip_per_etf,
-            "Extra per dip level per ETF (₹)": dip_per_etf / 5.0
+            "Dip added per level per ETF (₹)": dip_per_level_per_etf
         })
 
     for day in dates:
@@ -1031,11 +1037,11 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
         if active_month is None:
             active_month = month
         elif month != active_month:
-            allocate_month_profit(active_month, monthly_profit)
+            allocate_month_pool(active_month, monthly_profit)
             monthly_profit = 0.0
             active_month = month
 
-        # Sell at today's close if the close is at least 4% above weighted average cost.
+        # Sell at today's close if the close is at least 3% above weighted average cost.
         eligible = []
         sold_today = set()
         for ticker, hist in frames.items():
@@ -1045,7 +1051,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             pos = positions[ticker]
             avg_cost = pos["cost"] / pos["units"]
             pct_gain = price / avg_cost - 1.0
-            if pct_gain >= 0.04:
+            if pct_gain >= 0.03:
                 eligible.append((pct_gain, ticker, price))
         if eligible:
             pct_gain, ticker, price = max(eligible, key=lambda x: x[0])
@@ -1059,7 +1065,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                 "Date": day, "ETF": ticker, "Action": "SELL ALL", "Price (₹)": price,
                 "Units": pos["units"], "Amount (₹)": proceeds, "Realised P&L (₹)": pnl,
                 "Return %": pct_gain * 100,
-                "Reason": "Daily close >= 4% above weighted average cost; highest eligible return; one sale/day"
+                "Reason": "Daily close >= 3% above weighted average cost; highest eligible return; one sale/day"
             })
             etf_cashflows[ticker].append((pd.Timestamp(day), proceeds))
             positions[ticker] = {"units": 0.0, "cost": 0.0, "last_buy": None, "dips": 0}
@@ -1077,13 +1083,14 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                 if (pos["dips"] < 5 and pos["last_buy"] is not None
                         and pd.notna(prior_close)
                         and float(prior_close) <= pos["last_buy"] * 0.95):
-                    amount = float(buy_on_dip_total) + dip_extra_per_level[ticker]
+                    amount = float(dip_budget_per_level[ticker][pos["dips"]])
                     if cash >= amount and amount > 0:
                         units = amount / price
                         cash -= amount
                         pos["units"] += units
                         pos["cost"] += amount
                         pos["last_buy"] = price
+                        dip_budget_per_level[ticker][pos["dips"]] = 0.0
                         pos["dips"] += 1
                         trades.append({
                             "Date": day, "ETF": ticker, "Action": f"DIP BUY {pos['dips']}/5",
@@ -1092,11 +1099,13 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                         })
                         etf_cashflows[ticker].append((pd.Timestamp(day), -amount))
             elif bool(row["BUY_EXEC_SIGNAL"]):
-                amount = float(initial_trade_amount) + initial_extra[ticker]
-                # Do not silently turn a fixed-size order into a smaller partial buy.
+                amount = float(principal_budget[ticker])
+                # Spend only the currently allocated principal budget; unused
+                # budget remains available for the month-end redistribution.
                 if cash >= amount and amount > 0:
                     units = amount / price
                     cash -= amount
+                    principal_budget[ticker] = 0.0
                     positions[ticker] = {"units": units, "cost": amount, "last_buy": price, "dips": 0}
                     trades.append({
                         "Date": day, "ETF": ticker, "Action": "INITIAL BUY", "Price (₹)": price,
@@ -1114,8 +1123,9 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
         daily.append({"Date": day, "Cash (₹)": cash, "Holdings (₹)": holdings,
                       "Portfolio Value (₹)": cash + holdings})
 
-    # Record the last month's allocation in the report; it affects future buys, not past trades.
-    allocate_month_profit(active_month, monthly_profit)
+    # Record the final month's sweep; it is a carry-forward balance for a
+    # hypothetical following month and therefore does not alter past trades.
+    allocate_month_pool(active_month, monthly_profit)
 
     trade_df = pd.DataFrame(trades)
     daily_df = pd.DataFrame(daily)
@@ -1538,10 +1548,10 @@ with etf_algo_tab:
     with amount_col1:
         initial_trade_amount = st.number_input("Initial trade amount per ETF (₹)", min_value=100, max_value=1000000, value=5000, step=500, key="etf_initial_trade_amount")
     with amount_col2:
-        buy_on_dip_total = st.number_input("Total Buy on Dip reserve per ETF (₹)", min_value=100, max_value=1000000, value=1000, step=100, key="etf_buy_on_dip_total")
-    st.caption(f"Each of 5 dip buys starts at ₹{buy_on_dip_total:,.2f}. Monthly realised profit is shared equally across selected ETFs: 50% cumulatively increases each ETF’s future initial-buy budget and 50% cumulatively increases its dip budgets, split across 5 levels.")
+        buy_on_dip_total = st.number_input("Buy amount per dip level (₹)", min_value=100, max_value=1000000, value=1000, step=100, key="etf_buy_on_dip_total")
+    st.caption(f"Initial budget: ₹{initial_trade_amount:,.2f} per selected ETF; each of 5 dip levels starts at ₹{buy_on_dip_total:,.2f}. Budgets are funded once from starting capital. Unused initial + unused dip budget + positive realised profit roll into next month and are redistributed 50/50 across all selected ETFs. No new capital is added.")
     st.markdown("**Backtest rules**")
-    st.markdown(f"- Initial buy ₹{initial_trade_amount:,.0f} per ETF; max 40 selected ETFs.\n- Buy on dip ₹{buy_on_dip_total:,.0f} after each 5% fall from previous buy; maximum 5 dips.\n- Entry: RSI >35 AND MACD bullish AND daily volume >20,000.\n- Exit: 4% or higher over weighted average cost. Only one ETF may be sold per trading day; highest profit percentage gets priority.\n- Monthly realised profit: equally divided across selected ETFs, 50% retained as principal and 50% allocated to dip reserve, split across five dip levels.\n- Signal after day D close; buys execute at the next available trading day close. Sell at the day’s close once the 4% target is met. No brokerage, taxes or slippage modelled.")
+    st.markdown(f"- Initial buy ₹{initial_trade_amount:,.0f} per ETF; max 40 selected ETFs.\n- Buy on dip ₹{buy_on_dip_total:,.0f} per level after each 5% fall from previous buy; maximum 5 dips (₹{buy_on_dip_total*5:,.0f} initial dip reserve per ETF).\n- Entry: RSI >35 AND MACD bullish AND daily volume >20,000.\n- Exit: 3% or higher over weighted average cost. Only one ETF may be sold per trading day; highest profit percentage gets priority.\n- Initial and five dip-buy budgets are funded once from starting capital. At each month-end, unused initial budget + unused dip budget + positive net realised profit are swept into one pool and redistributed equally across all selected ETFs: 50% principal and 50% dip reserve (split across five levels). No new capital is added.\n- Signal after day D close; buys execute at the next available trading day close. Sell at the day’s close once the 3% target is met. No brokerage, taxes or slippage modelled.")
     if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
         if bt_start >= bt_end:
             st.error("Start date must be earlier than end date.")
