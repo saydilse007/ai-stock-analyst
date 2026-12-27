@@ -996,8 +996,10 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     dates = sorted(set().union(*(set(x.index) for x in frames.values())))
     cash = float(starting_capital)
     positions = {t: {"units": 0.0, "cost": 0.0, "last_buy": None, "dips": 0} for t in frames}
-    initial_extra = {t: 0.0 for t in frames}
-    dip_extra_per_level = {t: 0.0 for t in frames}
+    # Keep compounding budgets for every approved/selected ETF, including any
+    # symbol whose historical data could not be loaded in this run.
+    initial_extra = {t: 0.0 for t in tickers}
+    dip_extra_per_level = {t: 0.0 for t in tickers}
     monthly_profit = 0.0
     active_month = None
     trades, daily, comp_log = [], [], []
@@ -1006,10 +1008,12 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     def allocate_month_profit(month_label, profit):
         if profit <= 0:
             return
-        per_etf = profit / len(frames)
+        # User rule: share realised monthly profit across the full approved list,
+        # not only ETFs whose price history happened to download successfully.
+        per_etf = profit / len(tickers)
         principal_per_etf = (per_etf * 0.5)
         dip_per_etf = (per_etf * 0.5)
-        for symbol in frames:
+        for symbol in tickers:
             # Budgets accumulate permanently; they are funded only by realised profit.
             initial_extra[symbol] += principal_per_etf
             dip_extra_per_level[symbol] += dip_per_etf / 5.0
@@ -1174,12 +1178,31 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     buys = int(trade_df["Action"].str.contains("BUY").sum()) if not trade_df.empty else 0
     invested = float(open_df["Invested (₹)"].sum()) if not open_df.empty else 0.0
 
-    # Accounting reconciliation: cash plus marked holdings must equal final portfolio value.
+    # Monthly successful trades: count only completed SELL trades with positive realised P&L.
+    if not trade_df.empty:
+        sell_rows = trade_df[trade_df["Action"].str.startswith("SELL")].copy()
+        sell_rows["Month"] = pd.to_datetime(sell_rows["Date"]).dt.to_period("M").astype(str)
+        successful = sell_rows[sell_rows["Realised P&L (₹)"] > 0]
+        monthly_successful = successful.groupby("Month").size().rename("Successful Trades").to_frame()
+    else:
+        monthly_successful = pd.DataFrame(columns=["Successful Trades"])
+    all_months = pd.period_range(pd.Timestamp(daily_df["Date"].iloc[0]).to_period("M"),
+                                 pd.Timestamp(daily_df["Date"].iloc[-1]).to_period("M"), freq="M").astype(str)
+    monthly_successful = monthly_successful.reindex(all_months, fill_value=0).reset_index()
+    monthly_successful.columns = ["Month", "Successful Trades"]
+
+    # Both accounting identities must hold: cash + holdings = final value,
+    # and starting capital + net P&L = final value.
     last_row = daily_df.iloc[-1]
-    reconciliation_ok = abs((float(last_row["Cash (₹)"]) + float(last_row["Holdings (₹)"])) - final_value) < 0.01
+    cash_holdings_difference = (float(last_row["Cash (₹)"]) + float(last_row["Holdings (₹)"])) - final_value
+    profit_reconciliation_difference = final_value - (float(starting_capital) + net)
+    cash_holdings_ok = abs(cash_holdings_difference) < 0.01
+    profit_reconciliation_ok = abs(profit_reconciliation_difference) < 0.01
+    reconciliation_ok = cash_holdings_ok and profit_reconciliation_ok
     return {
         "trades": trade_df, "daily": daily_df, "open": open_df,
         "compounding": pd.DataFrame(comp_log), "etf_summary": etf_summary_df,
+        "monthly_successful_trades": monthly_successful,
         "starting_capital": float(starting_capital), "final_value": final_value,
         "total_return": total_return, "cagr": cagr, "realised_pnl": realised,
         "unrealised_pnl": unrealised, "net_pnl": net,
@@ -1188,7 +1211,11 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
         "diagnostics": pd.DataFrame(diagnostics), "symbols_requested": len(tickers),
         "symbols_tested": len(frames), "data_start": min(x.index.min() for x in frames.values()),
         "data_end": max(x.index.max() for x in frames.values()),
-        "accounting_reconciliation_ok": reconciliation_ok
+        "accounting_reconciliation_ok": reconciliation_ok,
+        "cash_holdings_reconciliation_ok": cash_holdings_ok,
+        "profit_reconciliation_ok": profit_reconciliation_ok,
+        "expected_final_value": float(starting_capital) + net,
+        "profit_reconciliation_difference": profit_reconciliation_difference
     }
 
 
@@ -1552,6 +1579,9 @@ with etf_algo_tab:
             if not result['open'].empty:
                 st.markdown("### Running trades")
                 st.dataframe(result['open'].style.format({"Units":"{:.4f}","Invested (₹)":"₹{:,.2f}","Market value (₹)":"₹{:,.2f}","Unrealised P&L (₹)":"₹{:,.2f}"}),use_container_width=True,hide_index=True)
+            if not result.get("monthly_successful_trades", pd.DataFrame()).empty:
+                st.markdown("### Monthly Successful Trades")
+                st.dataframe(result["monthly_successful_trades"], use_container_width=True, hide_index=True)
             if not result['compounding'].empty:
                 st.markdown("### Monthly compounding")
                 st.dataframe(result['compounding'].style.format({c:"₹{:,.2f}" for c in result['compounding'].columns if c != 'Month'}),use_container_width=True,hide_index=True)
@@ -1569,7 +1599,7 @@ with etf_algo_tab:
                     use_container_width=True, hide_index=True
                 )
             if result.get("accounting_reconciliation_ok"):
-                st.caption("Accounting check: cash + open holdings reconciles to final portfolio value.")
+                st.caption(f"Accounting checks passed: cash + open holdings = final value; starting capital + net P&L = final value (₹{result['expected_final_value']:,.2f}).")
             else:
                 st.error("Accounting reconciliation failed. Please do not rely on this backtest result.")
             st.caption("Signals are formed after the previous session close; entries execute at the next available session close. Exits use the current session close. One full ETF sale maximum per trading day; highest eligible return gets priority. ETF-wise annualised return is money-weighted (XIRR-style) using dated buys, sells and end-date market value. Brokerage, taxes, spread and slippage are not modelled.")
