@@ -1602,7 +1602,13 @@ with etf_algo_tab:
             if not result['compounding'].empty:
                 st.markdown("### Trade-wise profit reinvestment")
                 st.caption("After each completed ETF sale, only that trade's positive realised profit is split 50/50: half increases that ETF's next initial-buy budget and half is divided equally across its five next dip tranches. Unused dip budget is discarded and does not carry forward. Returned sale principal is not treated as profit.")
-                st.dataframe(result['compounding'].style.format({c:"₹{:,.2f}" for c in result['compounding'].columns if c != 'Month'}),use_container_width=True,hide_index=True)
+                compounding_df = result['compounding'].copy()
+                # Format only numeric columns; Date and ETF are text/date fields.
+                currency_columns = compounding_df.select_dtypes(include=["number"]).columns.tolist()
+                st.dataframe(
+                    compounding_df.style.format({c: "₹{:,.2f}" for c in currency_columns}),
+                    use_container_width=True, hide_index=True
+                )
             if not result['trades'].empty:
                 st.download_button("Download trade history CSV",result['trades'].to_csv(index=False).encode('utf-8'),"etf_trade_history.csv","text/csv")
             if not result.get("etf_summary", pd.DataFrame()).empty:
