@@ -281,41 +281,34 @@ INDIAN_EQUITY_DIRECTORY = [
 ]
 
 INDIAN_ETF_DIRECTORY = [
-    ("Motilal Oswal Nifty India Defence ETF", "MODEFENCE.NS"),
-    # Exchange symbols cross-checked against NSE Clearing's Nov-2026 eligible ETF list,
-    # issuer factsheets, and current Indian ETF listings. Live search supplements this set.
-    ("Nippon India ETF Nifty 50 BeES", "NIFTYBEES.NS"),
-    ("Nippon India ETF Bank BeES", "BANKBEES.NS"),
-    ("Nippon India ETF Junior BeES", "JUNIORBEES.NS"),
-    ("Nippon India ETF PSU Bank BeES", "PSUBNKBEES.NS"),
-    ("Nippon India ETF Nifty IT", "ITBEES.NS"),
-    ("Nippon India ETF Nifty Pharma", "PHARMABEES.NS"),
-    ("Nippon India ETF Nifty Auto", "AUTOBEES.NS"),
-    ("Nippon India ETF Nifty Midcap 150", "MID150BEES.NS"),
-    ("Nippon India ETF Infra BeES", "INFRABEES.NS"),
-    ("Nippon India ETF Gold BeES", "GOLDBEES.NS"),
-    ("Nippon India ETF Silver BeES", "SILVERBEES.NS"),
-    ("CPSE ETF", "CPSEETF.NS"),
-    ("ICICI Prudential Nifty ETF", "NIFTYIETF.NS"),
-    ("ICICI Prudential Nifty Next 50 ETF", "NEXT50IETF.NS"),
-    ("SBI ETF Nifty 50", "SETFNIF50.NS"),
-    ("SBI ETF Nifty Bank", "SBIBANKNIF.NS"),
-    ("SBI ETF Nifty Next 50", "SBINEXT50.NS"),
-    ("Mirae Asset Nifty 50 ETF", "NIFTYETF.NS"),
-    ("Mirae Asset Nifty Midcap 150 ETF", "MIDCAPETF.NS"),
-    ("Mirae Asset Nifty Next 50 ETF", "NEXT50.NS"),
-    ("Kotak Nifty ETF", "NIFTY1.NS"),
-    ("Kotak PSU Bank ETF", "PSUBANK.NS"),
-    ("UTI Nifty ETF", "NIFTYBETA.NS"),
-    ("UTI Bank ETF", "BANKBETA.NS"),
-    ("HDFC Nifty ETF", "HDFCNIFTY.NS"),
-    ("HDFC Nifty Bank ETF", "HDFCNIFBAN.NS"),
-    ("Aditya Birla Sun Life Nifty ETF", "BSLNIFTY.NS"),
-    ("Kotak IT ETF", "IT.NS"),
-    ("Mirae Asset IT ETF", "ITETF.NS"),
-    ("Axis Nifty ETF", "NIFTYAXIS.NS"),
-    ("Motilal Oswal Nasdaq 100 ETF", "MON100.NS"),
-    ("Bharat 22 ETF", "ICICIB22.NS"),
+    ("DIVOPPBEES", "DIVOPPBEES.NS"),
+    ("ITBEES", "ITBEES.NS"),
+    ("EVINDIA", "EVINDIA.NS"),
+    ("TATAGOLD", "TATAGOLD.NS"),
+    ("ALPHA", "ALPHA.NS"),
+    ("ALPL30IETF", "ALPL30IETF.NS"),
+    ("NV20IETF", "NV20IETF.NS"),
+    ("OILIETF", "OILIETF.NS"),
+    ("FMCGIETF", "FMCGIETF.NS"),
+    ("ABSLPSE", "ABSLPSE.NS"),
+    ("MON100", "MON100.NS"),
+    ("CPSEETF", "CPSEETF.NS"),
+    ("NEXT50IETF", "NEXT50IETF.NS"),
+    ("CONSUMBEES", "CONSUMBEES.NS"),
+    ("METALIETF", "METALIETF.NS"),
+    ("ICICIB22", "ICICIB22.NS"),
+    ("MODEFENCE", "MODEFENCE.NS"),
+    ("MOCAPITAL", "MOCAPITAL.NS"),
+    ("MAKEINDIA", "MAKEINDIA.NS"),
+    ("MOSMALL250", "MOSMALL250.NS"),
+    ("MULTICAP", "MULTICAP.NS"),
+    ("PHARMABEES", "PHARMABEES.NS"),
+    ("MIDCAPETF", "MIDCAPETF.NS"),
+    ("INFRAIETF", "INFRAIETF.NS"),
+    ("MAFANG", "MAFANG.NS"),
+    ("BSLNIFTY", "BSLNIFTY.NS"),
+    ("NIFTYBEES", "NIFTYBEES.NS"),
+    ("HDFCNIFBAN", "HDFCNIFBAN.NS"),
 ]
 
 @st.cache_data(ttl=21600, show_spinner=False)
@@ -1005,11 +998,9 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             # A continuously rising series has RSI 100, not NaN.
             hist.loc[(loss == 0) & (gain > 0), "RSI"] = 100.0
             hist.loc[(loss == 0) & (gain == 0), "RSI"] = 50.0
-            ema12 = close.ewm(span=12, adjust=False).mean()
-            ema26 = close.ewm(span=26, adjust=False).mean()
-            hist["MACD"] = ema12 - ema26
-            hist["MACD_SIGNAL"] = hist["MACD"].ewm(span=9, adjust=False).mean()
-            hist["BUY_SIGNAL"] = (hist["RSI"] > 35) & (hist["MACD"] > hist["MACD_SIGNAL"]) & (hist["Volume"] > 20000)
+            # ETF Algo entry rule: RSI and liquidity only. MACD is deliberately
+            # excluded from this strategy's buy condition as requested.
+            hist["BUY_SIGNAL"] = (hist["RSI"] > 35) & (hist["Volume"] > 20000)
             # Signals formed at day D close are only executable at the next available close.
             hist["BUY_EXEC_SIGNAL"] = hist["BUY_SIGNAL"].shift(1).astype("boolean").fillna(False).astype(bool)
             hist["DIP_EXEC_SIGNAL"] = hist["Close"].shift(1)
@@ -1069,6 +1060,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             dip_budget_per_level[ticker] = next_dip_budgets
             comp_log.append({
                 "Date": day, "ETF": ticker,
+                "Previous initial buy budget (₹)": previous_initial_budget,
                 "Realised profit (₹)": float(pnl),
                 "Profit added to next initial buy (50%) (₹)": principal_profit_share,
                 "Profit added to dip budget (50%) (₹)": dip_profit_share,
@@ -1127,7 +1119,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                     trades.append({
                         "Date": day, "ETF": ticker, "Action": "INITIAL BUY", "Price (₹)": price,
                         "Units": units, "Amount (₹)": amount, "Realised P&L (₹)": 0.0,
-                        "Reason": "Previous session: RSI >35 + MACD bullish + daily volume >20,000; base initial budget plus 50% of previous completed trade profit"
+                        "Reason": "Previous session: RSI >35 + daily volume >20,000; initial budget includes 50% of the previous completed trade's positive realised profit"
                     })
                     etf_cashflows[ticker].append((pd.Timestamp(day), -amount))
 
@@ -1547,9 +1539,8 @@ with etf_algo_tab:
         st.warning("Only one ETF is selected. This backtest will test only that ETF, not the full approved ETF universe.")
     strategy_mode = "Strict (2 of 2)"
     st.info(
-        "Active Buy Strategy: Both technical conditions must pass (2 of 2): "
-        "RSI >35 and MACD line above Signal Line. "
-        "Mandatory liquidity filter: daily traded volume >20,000 units. "
+        "Active Buy Strategy: RSI >35 and daily traded volume >20,000 units. "
+        "MACD is not used as an ETF Algo buy condition. "
         "ETF >20DMA and NIFTYBEES >20DMA conditions have been removed."
     )
     date_col1, date_col2, capital_col = st.columns(3)
@@ -1567,7 +1558,7 @@ with etf_algo_tab:
         buy_on_dip_total = st.number_input("Buy amount per dip level (₹)", min_value=100, max_value=1000000, value=1000, step=100, key="etf_buy_on_dip_total")
     st.caption(f"₹1,00,000 is permanently protected as cash reserve. Only ₹{bt_capital-100000:,.0f} is available for trading. Each ETF starts with ₹{initial_trade_amount:,.0f} initial-buy budget and 5 dip tranches of ₹{buy_on_dip_total:,.0f} each. After each completed sale, 50% of positive realised profit is added to that ETF’s previous initial-buy budget (cumulative); the other 50% is split equally across 5 fresh dip tranches on top of the base amount. Unused dip budget is discarded. Returned principal is not profit. No new capital is added.")
     st.markdown("**Backtest rules**")
-    st.markdown(f"- Initial buy ₹{initial_trade_amount:,.0f} per ETF; max 40 selected ETFs.\n- Buy on dip ₹{buy_on_dip_total:,.0f} per level after each 5% fall from previous buy; maximum 5 dips (₹{buy_on_dip_total*5:,.0f} initial dip reserve per ETF).\n- Entry: RSI >35 AND MACD bullish AND daily volume >20,000.\n- Exit: 4% or higher over weighted average cost. Only one ETF may be sold per trading day; highest profit percentage gets priority.\n- ₹1,00,000 is permanently protected. Every new trade cycle for an ETF starts with the configured initial base amount and five configured dip tranches. After that ETF's position is fully sold, only positive realised profit from that trade is compounded: 50% is added to the next initial-buy budget and 50% is split equally across the next five dip tranches. Unused dip budget from the completed trade is discarded (not carried into the next trade). Returned sale principal goes back to cash and is not counted as profit. No monthly redistribution across ETFs and no new capital is added.\n- Signal after day D close; buys execute at the next available trading day close. Sell at the day’s close once the 4% target is met. No brokerage, taxes or slippage modelled.")
+    st.markdown(f"- Initial buy ₹{initial_trade_amount:,.0f} per ETF; max 40 selected ETFs.\n- Buy on dip ₹{buy_on_dip_total:,.0f} per level after each 5% fall from previous buy; maximum 5 dips (₹{buy_on_dip_total*5:,.0f} initial dip reserve per ETF).\n- Entry: RSI >35 AND daily volume >20,000. MACD condition removed.\n- Exit: 4% or higher over weighted average cost. Only one ETF may be sold per trading day; highest profit percentage gets priority.\n- ₹1,00,000 is permanently protected. Every new trade cycle for an ETF starts with the configured initial base amount and five configured dip tranches. After that ETF's position is fully sold, only positive realised profit from that trade is compounded: 50% is added to the next initial-buy budget and 50% is split equally across the next five dip tranches. Unused dip budget from the completed trade is discarded (not carried into the next trade). Returned sale principal goes back to cash and is not counted as profit. No monthly redistribution across ETFs and no new capital is added.\n- Signal after day D close; buys execute at the next available trading day close. Sell at the day’s close once the 4% target is met. No brokerage, taxes or slippage modelled.")
     if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
         if bt_start >= bt_end:
             st.error("Start date must be earlier than end date.")
@@ -1610,7 +1601,7 @@ with etf_algo_tab:
                 st.dataframe(result["monthly_successful_trades"], use_container_width=True, hide_index=True)
             if not result['compounding'].empty:
                 st.markdown("### Trade-wise profit reinvestment")
-                st.caption("After each completed ETF sale, 50% of positive realised profit is added to that ETF's previous initial-buy budget (cumulative compounding). The other 50% is divided equally across five fresh dip tranches, on top of the base dip amount. Unused dip budget is discarded. Returned sale principal is not treated as profit.")
+                st.caption("After each completed ETF sale, the next initial-buy budget equals the previous initial-buy budget plus 50% of that trade's positive realised profit. The other 50% is divided equally across five fresh dip tranches, added to the base dip amount. Unused dip budget is discarded. Returned sale principal is not treated as profit. ETF Algo entry uses RSI >35 and volume >20,000 only; MACD is excluded.")
                 compounding_df = result['compounding'].copy()
                 # Format only numeric columns; Date and ETF are text/date fields.
                 currency_columns = compounding_df.select_dtypes(include=["number"]).columns.tolist()
