@@ -1043,8 +1043,8 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     """Trade-wise, ETF-isolated compounding simulation using Yahoo Finance OHLCV.
 
     No loss exits. Normal exit: exit as soon as net return after estimated charges
-    reaches >=4%; no MACD confirmation is required. A position held net-negative
-    for >6 calendar months gets a priority exit at >=3% net return. Estimated MAPS
+    reaches >=2.75%; no MACD confirmation is required. A position held net-negative
+    for >6 calendar months gets a priority exit at >=1.75% net return. Estimated MAPS
     NSE delivery charges are included.
     """
     if not symbols:
@@ -1167,12 +1167,12 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                 if (pd.Timestamp(day) - pd.Timestamp(pos["negative_since"])).days > 183:
                     pos["priority_exit_armed"] = True
             negative_over_six_months = bool(pos.get("priority_exit_armed", False))
-            if negative_over_six_months and net_return >= 0.03:
-                eligible_priority.append((net_return, ticker, price, "Held negative for over 6 months; priority exit at >=3% net profit"))
-            elif net_return >= 0.04:
-                eligible_normal.append((net_return, ticker, price, ">=4% net profit after estimated charges; MACD confirmation removed"))
+            if negative_over_six_months and net_return >= 0.0175:
+                eligible_priority.append((net_return, ticker, price, "Held negative for over 6 months; priority exit at >=1.75% net profit"))
+            elif net_return >= 0.0275:
+                eligible_normal.append((net_return, ticker, price, ">=2.75% net profit after estimated charges; MACD confirmation removed"))
 
-        # Priority exits first, then ordinary 4% exits; within each group sell
+        # Priority exits first, then ordinary 2.75% exits; within each group sell
         # highest net-return positions first. There is no one-sale-per-day cap.
         candidates = sorted(eligible_priority, key=lambda x: x[0], reverse=True)
         candidates += sorted(eligible_normal, key=lambda x: x[0], reverse=True)
@@ -1687,7 +1687,7 @@ with etf_algo_tab:
     if len(selected_symbols) < 2:
         st.warning("Only one ETF is selected. This backtest will test only that ETF, not the full approved ETF universe.")
     strategy_mode = "Strict (2 of 2)"
-    st.info("BUY: close below 20-day SMA and 20-day average volume >=20,000 units (RSI is not a BUY condition). SELL: exit as soon as NET profit reaches 4% after estimated charges; MACD is not used. If net-negative for more than 6 months, priority exit at >=3% NET profit. No loss selling. Trade-wise compounding is isolated per ETF.")
+    st.info("BUY: close below 20-day SMA and 20-day average volume >=20,000 units (RSI is not a BUY condition). SELL: exit as soon as NET profit reaches 2.75% after estimated charges; MACD is not used. If net-negative for more than 6 months, priority exit at >=1.75% NET profit. No loss selling. Trade-wise compounding is isolated per ETF.")
     date_col1, date_col2, capital_col = st.columns(3)
     with date_col1:
         bt_start = st.date_input("Backtest start date", value=datetime(2023, 1, 1).date(), key="etf_bt_start")
@@ -1725,7 +1725,7 @@ with etf_algo_tab:
                 st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
         else:
             st.caption(f"Daily backtest · {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs tested: {result['symbols_tested']}")
-            st.info(f"Raw completed-candle Buy signals across tested ETFs: {result.get('total_buy_signals', 0):,}. Actual initial buys can be lower when cash is insufficient or an ETF already has an open position. Completed sells are limited by the no-loss rule, the 4% net-profit exit, the 6-month priority-exit rule, and the multiple whole-ETF sales per day.")
+            st.info(f"Raw completed-candle Buy signals across tested ETFs: {result.get('total_buy_signals', 0):,}. Actual initial buys can be lower when cash is insufficient or an ETF already has an open position. Completed sells are limited by the no-loss rule, the 2.75% net-profit exit, the 6-month priority-exit rule, and the multiple whole-ETF sales per day.")
             if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
                 with st.expander("ETF-wise data and trade-count diagnostics", expanded=True):
                     st.caption("Raw Buy Signals count every qualifying day. Actionable signals are counted only when the ETF is flat; blocked signals show whether an existing position or insufficient cash prevented a new entry.")
@@ -1793,7 +1793,7 @@ with etf_algo_tab:
                 st.caption(f"Accounting checks passed: cash + open holdings = final value; starting capital + net P&L = final value (₹{result['expected_final_value']:,.2f}).")
             else:
                 st.error("Accounting reconciliation failed. Please do not rely on this backtest result.")
-            st.caption("Signals use completed daily candles and execute at the next available session close. Sell checks use the current session close. Multiple ETF sales are allowed per day; 6-month priority exits rank ahead of normal 4% exits. No loss exits. Estimated MAPS NSE delivery charges are included in cash, cost basis, realised P&L and compounding; actual contract-note charges may differ. Spread and slippage are not modelled.")
+            st.caption("Signals use completed daily candles and execute at the next available session close. Sell checks use the current session close. Multiple ETF sales are allowed per day; 6-month priority exits rank ahead of normal 2.75% exits. No loss exits. Estimated MAPS NSE delivery charges are included in cash, cost basis, realised P&L and compounding; actual contract-note charges may differ. Spread and slippage are not modelled.")
 
     else:
         st.info("Choose ETFs and a historical date range, then run the backtest. The system will only simulate trades; it will not place real orders.")
