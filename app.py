@@ -1594,6 +1594,173 @@ with etf_algo_tab:
     else:
         st.info("Choose ETFs and a historical date range, then run the backtest. The system will only simulate trades; it will not place real orders.")
 
+
+
+# MAPS multi-timeframe data module (paper-trading / research only)
+MAPS_API_ROOT = "https://api.miraeassetmaps.in/openapi/typea"
+MAPS_INTERVALS = {"5-minute": "5minute", "15-minute": "15minute", "60-minute": "60minute"}
+
+def maps_fetch_candles(api_key, access_token, instrument_token, interval, start_dt, end_dt):
+    """Fetch MAPS Type-A historical candles. MAPS limits each request to 1,000 bars."""
+    import requests as _requests
+    from datetime import timedelta as _td
+    url = f"{MAPS_API_ROOT}/instruments/historical/NSE/{instrument_token}/{interval}"
+    headers = {"X-Mirae-Version": "1", "Authorization": f"token {api_key}:{access_token}"}
+    chunks, cursor = [], start_dt
+    # Conservative 5-calendar-day chunks stay well below the 1,000-bar cap for all supported intervals.
+    while cursor < end_dt:
+        chunk_end = min(cursor + _td(days=5), end_dt)
+        params = {"from": cursor.strftime("%Y-%m-%d %H:%M:%S"), "to": chunk_end.strftime("%Y-%m-%d %H:%M:%S")}
+        response = _requests.get(url, headers=headers, params=params, timeout=30)
+        if response.status_code != 200:
+            try: detail = response.json()
+            except Exception: detail = response.text[:500]
+            raise RuntimeError(f"MAPS {interval} request failed ({response.status_code}): {detail}")
+        payload = response.json()
+        candles = (payload.get("data") or {}).get("candles") or []
+        if payload.get("status") not in ("success", True, "true"):
+            raise RuntimeError(f"MAPS returned an error: {payload}")
+        chunks.extend(candles)
+        cursor = chunk_end
+        time.sleep(1.05)  # MAPS historical data API is rate-limited to one request/second.
+    if not chunks:
+        return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
+    df = pd.DataFrame(chunks)
+    if df.shape[1] < 6:
+        raise RuntimeError("Unexpected MAPS candle format; expected timestamp, OHLC and volume.")
+    df = df.iloc[:, :6]
+    df.columns = ["Datetime", "Open", "High", "Low", "Close", "Volume"]
+    df["Datetime"] = pd.to_datetime(df["Datetime"], errors="coerce")
+    for col in ["Open", "High", "Low", "Close", "Volume"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = df.dropna(subset=["Datetime", "Open", "High", "Low", "Close", "Volume"])
+    df = df.drop_duplicates(subset=["Datetime"]).sort_values("Datetime").set_index("Datetime")
+    return df
+
+
+def maps_resample_4h(hourly):
+    """Build 4-hour bars from 60-minute candles, anchored to NSE 09:15 session open."""
+    if hourly.empty:
+        return hourly.copy()
+    x = hourly.copy()
+    # Shift index so 09:15 becomes the resampling origin; incomplete final buckets are retained only if >= 3 bars.
+    shifted = x.copy()
+    shifted.index = shifted.index - pd.Timedelta(hours=9, minutes=15)
+    agg = shifted.resample("4h", origin="start_day", label="left", closed="left").agg(
+        {"Open":"first", "High":"max", "Low":"min", "Close":"last", "Volume":"sum"}
+    )
+    counts = shifted["Close"].resample("4h", origin="start_day", label="left", closed="left").count()
+    agg = agg[counts >= 4].dropna(subset=["Open", "High", "Low", "Close"])
+    agg.index = agg.index + pd.Timedelta(hours=9, minutes=15)
+    return agg
+
+
+def maps_add_indicators(df):
+    x = df.copy()
+    if x.empty: return x
+    close = x["Close"].astype(float)
+    delta = close.diff()
+    gain, loss = delta.clip(lower=0), -delta.clip(upper=0)
+    avg_gain, avg_loss = gain.ewm(alpha=1/14, min_periods=14, adjust=False).mean(), loss.ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+    x["RSI"] = 100 - (100 / (1 + rs))
+    x["SMA20"] = close.rolling(20).mean()
+    x["EMA20"] = close.ewm(span=20, adjust=False).mean()
+    x["EMA50"] = close.ewm(span=50, adjust=False).mean()
+    x["EMA20_RISING"] = x["EMA20"] > x["EMA20"].shift(1)
+    x["AVG_VOL20"] = x["Volume"].rolling(20).mean()
+    e12, e26 = close.ewm(span=12, adjust=False).mean(), close.ewm(span=26, adjust=False).mean()
+    macd = e12 - e26
+    x["MACD_HIST"] = macd - macd.ewm(span=9, adjust=False).mean()
+    fading = (x["MACD_HIST"] > 0) & (x["MACD_HIST"] < x["MACD_HIST"].shift(1))
+    x["TWO_FADING_GREEN"] = fading & fading.shift(1).fillna(False)
+    return x
+
+
+
+
+    st.divider()
+    st.markdown("### MAPS Multi-Timeframe Backtesting (Paper / Research)")
+    st.caption("MAPS Type-A historical data: 5m + 15m + 60m. The 4-hour chart is constructed from 60-minute candles using the NSE session anchor. No broker orders are placed by this module.")
+    with st.expander("MAPS API connection and instrument mapping", expanded=True):
+        maps_api_key = st.text_input("MAPS API Key", type="password", key="maps_api_key_input")
+        maps_access_token = st.text_input("MAPS Access Token (validity is short; renew as required)", type="password", key="maps_access_token_input")
+        maps_token_text = st.text_area("NSE instrument-token mapping (one per line: SYMBOL,TOKEN)",
+            placeholder="NIFTYBEES,12345\nITBEES,23456", height=100, key="maps_token_mapping")
+        st.caption("Get instrument tokens from the MAPS Script Master CSV. Never share API keys or access tokens. Credentials are used only for this running app session and are not written into this Python file.")
+    token_map = {}
+    for line in maps_token_text.splitlines():
+        bits = [b.strip() for b in line.split(",")]
+        if len(bits) >= 2 and bits[0] and bits[1]: token_map[bits[0].upper().replace('.NS','')] = bits[1]
+    maps_symbols = [x for x in approved_etf_symbols if x.replace('.NS','') in token_map]
+    if maps_symbols:
+        maps_symbol = st.selectbox("ETF to fetch from MAPS", maps_symbols, format_func=lambda x: x.replace('.NS',''), key="maps_selected_etf")
+    else:
+        maps_symbol = None
+        st.info("Paste at least one ETF's MAPS instrument token above to enable the historical data test.")
+    m1, m2 = st.columns(2)
+    with m1: maps_start = st.date_input("MAPS data start", value=datetime(2025, 1, 1).date(), key="maps_start_date")
+    with m2: maps_end = st.date_input("MAPS data end", value=datetime.now().date(), key="maps_end_date")
+    st.markdown("**Multi-timeframe entry logic (initial research definition)**")
+    st.markdown("- 4-hour trend filter: Close above EMA20, EMA20 above EMA50, and EMA20 rising.\n- 15-minute confirmation: Close above EMA20.\n- 5-minute trigger: RSI 30–40, Close below SMA20, and 20-bar average volume ≥20,000.\n- Signal is evaluated only after the 5-minute candle has completed; simulated fill uses the next available 5-minute candle open, not the already-known signal candle close.")
+    if st.button("Fetch MAPS candles & evaluate multi-timeframe signals", type="primary", use_container_width=True, key="maps_fetch_mtf"):
+        if not maps_api_key or not maps_access_token:
+            st.error("Enter your MAPS API Key and current Access Token first.")
+        elif maps_symbol is None:
+            st.error("Add a valid MAPS instrument token mapping first.")
+        elif maps_start >= maps_end:
+            st.error("Start date must be earlier than end date.")
+        else:
+            try:
+                token = token_map[maps_symbol.replace('.NS','').upper()]
+                start_dt = pd.Timestamp(maps_start).tz_localize("Asia/Kolkata") + pd.Timedelta(hours=9, minutes=15)
+                end_dt = pd.Timestamp(maps_end).tz_localize("Asia/Kolkata") + pd.Timedelta(hours=15, minutes=30)
+                with st.spinner("Downloading MAPS 5m, 15m and 60m candles. Historical requests are rate-limited..."):
+                    d5 = maps_fetch_candles(maps_api_key, maps_access_token, token, "5minute", start_dt, end_dt)
+                    d15 = maps_fetch_candles(maps_api_key, maps_access_token, token, "15minute", start_dt, end_dt)
+                    d60 = maps_fetch_candles(maps_api_key, maps_access_token, token, "60minute", start_dt, end_dt)
+                h5, h15, h60 = maps_add_indicators(d5), maps_add_indicators(d15), maps_add_indicators(d60)
+                h4 = maps_add_indicators(maps_resample_4h(d60))
+                if min(len(h5), len(h15), len(h4)) == 0:
+                    st.warning("MAPS returned insufficient candles for one or more timeframes. Check token, dates, API permissions and market holidays.")
+                else:
+                    # Align only completed higher-timeframe bars to each completed 5-minute bar (no look-ahead).
+                    a5 = h5.reset_index().rename(columns={h5.index.name or "index":"SignalTime"})
+                    a15 = h15.reset_index().rename(columns={h15.index.name or "index":"ConfirmTime"})
+                    a4 = h4.reset_index().rename(columns={h4.index.name or "index":"TrendTime"})
+                    a5["SignalTime"] = pd.to_datetime(a5.iloc[:,0], errors="coerce") + pd.Timedelta(minutes=5)
+                    a15["ConfirmTime"] = pd.to_datetime(a15.iloc[:,0], errors="coerce") + pd.Timedelta(minutes=15)
+                    a4["TrendTime"] = pd.to_datetime(a4.iloc[:,0], errors="coerce") + pd.Timedelta(hours=4)
+                    a15 = a15[["ConfirmTime","Close","EMA20"]].rename(columns={"Close":"15m_Close","EMA20":"15m_EMA20"}).sort_values("ConfirmTime")
+                    a4 = a4[["TrendTime","Close","EMA20","EMA50","EMA20_RISING"]].rename(columns={"Close":"4h_Close","EMA20":"4h_EMA20","EMA50":"4h_EMA50","EMA20_RISING":"4h_EMA20_RISING"}).sort_values("TrendTime")
+                    merged = pd.merge_asof(a5.sort_values("SignalTime"), a15, left_on="SignalTime", right_on="ConfirmTime", direction="backward")
+                    merged = pd.merge_asof(merged.sort_values("SignalTime"), a4, left_on="SignalTime", right_on="TrendTime", direction="backward")
+                    merged["4h_Trend_OK"] = (merged["4h_Close"] > merged["4h_EMA20"]) & (merged["4h_EMA20"] > merged["4h_EMA50"]) & merged["4h_EMA20_RISING"].fillna(False)
+                    merged["15m_Confirm_OK"] = merged["15m_Close"] > merged["15m_EMA20"]
+                    merged["5m_Trigger_OK"] = merged["RSI"].between(30,40,inclusive="both") & (merged["Close"] < merged["SMA20"]) & (merged["AVG_VOL20"] >= 20000)
+                    merged["MTF_BUY_SIGNAL"] = merged["4h_Trend_OK"] & merged["15m_Confirm_OK"] & merged["5m_Trigger_OK"]
+                    merged["NEXT_5M_OPEN_ENTRY"] = merged["Open"].shift(-1)
+                    st.session_state["maps_mtf_result"] = {"symbol":maps_symbol,"5m":h5,"15m":h15,"60m":h60,"4h":h4,"merged":merged}
+            except Exception as exc:
+                st.error(f"MAPS data request / processing failed: {exc}")
+    maps_result = st.session_state.get("maps_mtf_result")
+    if maps_result:
+        st.markdown(f"#### MAPS data: {maps_result['symbol'].replace('.NS','')}")
+        q1,q2,q3,q4 = st.columns(4)
+        for col, label, key in [(q1,"5-minute","5m"),(q2,"15-minute","15m"),(q3,"60-minute","60m"),(q4,"Derived 4-hour","4h")]:
+            col.metric(label, f"{len(maps_result[key]):,} candles")
+        mdf = maps_result["merged"]
+        st.metric("Multi-timeframe Buy signals", f"{int(mdf['MTF_BUY_SIGNAL'].sum()):,}")
+        show = mdf.loc[mdf["MTF_BUY_SIGNAL"], ["SignalTime","Close","RSI","4h_Trend_OK","15m_Confirm_OK","NEXT_5M_OPEN_ENTRY"]].tail(100)
+        if show.empty: st.info("No complete multi-timeframe Buy signals were found in this date range. This is a valid result, not an error.")
+        else: st.dataframe(show, use_container_width=True, hide_index=True)
+        with st.expander("Latest candles by timeframe"):
+            for label,key in [("5-minute","5m"),("15-minute","15m"),("60-minute","60m"),("Derived 4-hour","4h")]:
+                st.markdown(f"**{label}**")
+                st.dataframe(maps_result[key].tail(20), use_container_width=True)
+        st.download_button("Download multi-timeframe signal report CSV", mdf.to_csv(index=False).encode("utf-8"), "maps_multi_timeframe_signals.csv", "text/csv")
+        st.warning("Research-only preview. No real or paper orders are executed by this MAPS module yet. Validate instrument tokens, API permissions, completed-candle timing, NSE session alignment and charges before relying on results.")
+
 with crypto_tab:
     st.markdown("## Crypto research")
     st.caption("Search major cryptocurrencies by name or ticker. Crypto symbols are resolved to Yahoo Finance pairs.")
