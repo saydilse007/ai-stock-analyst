@@ -659,83 +659,60 @@ def search_instruments(query, market_choice, asset_type="stock"):
 
 
 def render_live_search(label, placeholder, key, asset_type="stock"):
-    """Live autocomplete with resilient handling of component return types."""
+    """True type-ahead search: suggestions refresh while the user types."""
+    if not LIVE_SEARCHBOX_AVAILABLE:
+        st.error(
+            "Live AutoComplete component is not installed in this app environment. "
+            "Install it with: pip install streamlit-searchbox==0.1.24, then restart the app. "
+            "The Enter-dependent fallback has been disabled so it cannot masquerade as live search."
+        )
+        return None
+
     def _suggest(searchterm: str):
+        term = (searchterm or "").strip()
+        if len(term) < 2:
+            return []
         try:
-            matches = _lookup_instruments_cached(searchterm or "", market, asset_type)
-            st.session_state[f"{key}_search_result_map"] = {item["label"]: item for item in matches}
+            matches = _lookup_instruments_cached(term, market, asset_type)
+            option_map = {item["label"]: item for item in matches}
+            st.session_state[f"{key}_search_result_map"] = option_map
+            # Component expects (display label, returned value) pairs.
             return [(item["label"], item) for item in matches]
-        except Exception:
+        except Exception as exc:
+            st.session_state[f"{key}_search_error"] = str(exc)
             return []
 
-    if LIVE_SEARCHBOX_AVAILABLE:
-        try:
-            selected = st_searchbox(
-                _suggest,
-                key=f"{key}_live_search",
-                label=label,
-                placeholder=placeholder,
-                clear_on_submit=False,
-                debounce=250,
-                default=None,
-            )
-            if isinstance(selected, dict) and selected.get("symbol"):
-                return selected
-            # Some component versions serialize tuple results differently.
-            if isinstance(selected, (tuple, list)) and len(selected) >= 2:
-                candidate = selected[1]
-                if isinstance(candidate, dict) and candidate.get("symbol"):
-                    return candidate
-                selected = selected[0]
-            if isinstance(selected, str) and selected.strip():
-                option_map = st.session_state.get(f"{key}_search_result_map", {})
-                exact = option_map.get(selected)
-                if exact:
-                    return exact
-                # Fallback for component versions returning only the ticker text.
-                token = selected.strip().upper()
-                return next((item for item in option_map.values()
-                             if item["symbol"].upper() == token), None)
-        except Exception as exc:
-            st.caption(f"Live suggestion component unavailable; using built-in search. ({type(exc).__name__})")
-
-    # Native fallback: suggestions update on each Streamlit rerun and do not
-    # depend on the optional custom component being installed.
-    query = st.text_input(label, placeholder=placeholder, key=f"{key}_native_query")
-    q = (query or "").strip()
-    if len(q) < 2:
-        st.caption("Type at least 2 characters. Suggestions are restricted to Indian listings.")
-        return None
     try:
-        matches = _lookup_instruments_cached(q, market, asset_type)
+        selected = st_searchbox(
+            search_function=_suggest,
+            key=f"{key}_live_search",
+            label=label,
+            placeholder=placeholder,
+            clear_on_submit=False,
+            debounce=180,
+            rerun_on_update=True,
+            edit_after_submit="option",
+            default=None,
+        )
     except Exception as exc:
-        st.error(f"Search lookup failed: {exc}")
+        st.error(f"Live AutoComplete failed: {type(exc).__name__}: {exc}")
         return None
-    if not matches:
-        # Allow a direct Indian ticker lookup as a last resort, never a global symbol.
-        token = q.upper().replace(" ", "")
-        if asset_type in {"stock", "etf"} and re.fullmatch(r"[A-Z0-9&._-]{2,24}", token):
-            if token.endswith((".NS", ".BO")):
-                symbol = token
-            else:
-                symbol = token + ".NS"
-            matches = [{"label": f"{token} · {symbol} · Direct Indian ticker",
-                        "symbol": symbol, "name": token, "exchange": "NSI",
-                        "quote_type": "ETF" if asset_type == "etf" else "EQUITY"}]
-    if not matches:
-        st.info("No Indian match found. Try the NSE ticker (without .NS) or a shorter company/ETF name.")
-        return None
-    labels = [item["label"] for item in matches]
-    selected_label = st.selectbox(
-        "Matching instruments — choose one",
-        options=labels,
-        index=None,
-        placeholder="Select a matching instrument…",
-        key=f"{key}_native_matches",
-    )
-    if not selected_label:
-        return None
-    return next((item for item in matches if item["label"] == selected_label), None)
+
+    if isinstance(selected, dict) and selected.get("symbol"):
+        return selected
+    if isinstance(selected, (tuple, list)) and len(selected) >= 2:
+        for candidate in selected:
+            if isinstance(candidate, dict) and candidate.get("symbol"):
+                return candidate
+    if isinstance(selected, str) and selected.strip():
+        option_map = st.session_state.get(f"{key}_search_result_map", {})
+        exact = option_map.get(selected)
+        if exact:
+            return exact
+        token = selected.strip().upper()
+        return next((item for item in option_map.values()
+                     if item.get("symbol", "").upper() == token), None)
+    return None
 
 
 def analyse(symbol):
@@ -1065,9 +1042,10 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                           buy_on_dip_total=1000):
     """Trade-wise, ETF-isolated compounding simulation using Yahoo Finance OHLCV.
 
-    No loss exits. Normal exit: >=4% gross return plus two consecutive fading-positive
-    MACD histogram bars. A position held negative for >6 calendar months gets a
-    priority exit at >=3% net return. Estimated MAPS NSE delivery charges are included.
+    No loss exits. Normal exit: exit as soon as net return after estimated charges
+    reaches >=4%; no MACD confirmation is required. A position held net-negative
+    for >6 calendar months gets a priority exit at >=3% net return. Estimated MAPS
+    NSE delivery charges are included.
     """
     if not symbols:
         return {"error": "Select at least one ETF."}
@@ -1110,22 +1088,12 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             hist["RSI"] = _etf_rsi(close, 14)
             hist["SMA20"] = close.rolling(20).mean()
             hist["AVG_VOL20"] = hist["Volume"].rolling(20).mean()
-            ema12 = close.ewm(span=12, adjust=False).mean()
-            ema26 = close.ewm(span=26, adjust=False).mean()
-            macd_line = ema12 - ema26
-            signal_line = macd_line.ewm(span=9, adjust=False).mean()
-            hist["MACD_HIST"] = macd_line - signal_line
-            # TradingView-style positive histogram fading: positive bar and smaller
-            # than prior bar. Two consecutive completed fading bars trigger sell.
-            fading = (hist["MACD_HIST"] > 0) & (hist["MACD_HIST"] < hist["MACD_HIST"].shift(1))
-            hist["MACD_TWO_LIGHT_GREEN"] = fading & fading.shift(1).fillna(False)
             hist["BUY_SIGNAL"] = (
                 (close < hist["SMA20"]) &
                 (hist["AVG_VOL20"] >= 20000)
             )
             hist["BUY_EXEC_SIGNAL"] = hist["BUY_SIGNAL"].shift(1).fillna(False).astype(bool)
             hist["DIP_EXEC_CLOSE"] = close.shift(1)
-            hist["SELL_MACD_SIGNAL"] = hist["MACD_TWO_LIGHT_GREEN"].fillna(False).astype(bool)
             frames[ticker] = hist
             diagnostics.append({"ETF": ticker, "Yahoo Finance rows": len(hist),
                                 "Buy signals": int(hist["BUY_SIGNAL"].sum()), "Status": "Yahoo Finance data loaded"})
@@ -1142,8 +1110,14 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     next_dip_budget = {t: [float(buy_on_dip_total) for _ in range(5)] for t in frames}
     trades, daily, comp_log, profit_ledger = [], [], [], []
     cashflows = {t: [] for t in frames}
+    # Explain why a BUY signal did or did not become an initial entry.
+    buy_diag = {t: {"Actionable BUY signals while flat": 0,
+                    "BUY signals blocked by open position": 0,
+                    "BUY signals blocked by insufficient cash": 0}
+                for t in frames}
     for day_idx, day in enumerate(dates):
-        # Evaluate exits first; only one whole ETF position may be sold per session.
+        # Evaluate exits first. Multiple ETF positions may be sold on the same session
+        # so realised cash can be redeployed into fresh positions on other ETFs.
         eligible_priority, eligible_normal = [], []
         for ticker, hist in frames.items():
             pos = positions[ticker]
@@ -1151,7 +1125,6 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                 continue
             row = hist.loc[day]
             price = float(row["Close"])
-            avg_cost = pos["cost"] / pos["units"]
             estimated_exit_fee = _maps_delivery_charges(pos["units"] * price, "SELL")["Total Charges (₹)"]
             net_exit_value = pos["units"] * price - estimated_exit_fee
             net_pnl_if_sold = net_exit_value - pos["cost"]
@@ -1159,19 +1132,23 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             if net_return < 0:
                 if pos.get("negative_since") is None:
                     pos["negative_since"] = pd.Timestamp(day)
-            else:
-                pos["negative_since"] = None
-            negative_over_six_months = (pos.get("negative_since") is not None and
-                (pd.Timestamp(day) - pd.Timestamp(pos["negative_since"])).days > 183)
+                if (pd.Timestamp(day) - pd.Timestamp(pos["negative_since"])).days > 183:
+                    pos["priority_exit_armed"] = True
+            negative_over_six_months = bool(pos.get("priority_exit_armed", False))
             if negative_over_six_months and net_return >= 0.03:
                 eligible_priority.append((net_return, ticker, price, "Held negative for over 6 months; priority exit at >=3% net profit"))
-            elif net_return >= 0.04 and bool(row["SELL_MACD_SIGNAL"]):
-                eligible_normal.append((net_return, ticker, price, ">=4% net profit and two consecutive fading-positive MACD histogram bars"))
-        candidates = eligible_priority if eligible_priority else eligible_normal
+            elif net_return >= 0.04:
+                eligible_normal.append((net_return, ticker, price, ">=4% net profit after estimated charges; MACD confirmation removed"))
+
+        # Priority exits first, then ordinary 4% exits; within each group sell
+        # highest net-return positions first. There is no one-sale-per-day cap.
+        candidates = sorted(eligible_priority, key=lambda x: x[0], reverse=True)
+        candidates += sorted(eligible_normal, key=lambda x: x[0], reverse=True)
         sold_today = set()
-        if candidates:
-            gain_pct, ticker, price, reason = max(candidates, key=lambda x: x[0])
+        for gain_pct, ticker, price, reason in candidates:
             pos = positions[ticker]
+            if pos["units"] <= 0:
+                continue
             gross_proceeds = pos["units"] * price
             sell_fees = _maps_delivery_charges(gross_proceeds, "SELL")
             proceeds = gross_proceeds - sell_fees["Total Charges (₹)"]
@@ -1213,7 +1190,8 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                                "Realised P&L (₹)": pnl, "Return %": gain_pct * 100, "Reason": reason})
                 cashflows[ticker].append((pd.Timestamp(day), proceeds))
                 positions[ticker] = {"units": 0.0, "cost": 0.0, "entry_date": None, "first_buy_price": None,
-                                     "negative_since": None, "dips": 0, "initial_budget": 0.0, "dip_budgets": [], "buy_fees": 0.0}
+                                     "negative_since": None, "priority_exit_armed": False, "dips": 0,
+                                     "initial_budget": 0.0, "dip_budgets": [], "buy_fees": 0.0}
                 sold_today.add(ticker)
 
         # Entry and averaging orders are filled at today's close using prior-session signals.
@@ -1225,6 +1203,8 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             pos = positions[ticker]
             prior_close = row["DIP_EXEC_CLOSE"]
             if pos["units"] > 0:
+                if bool(row["BUY_EXEC_SIGNAL"]):
+                    buy_diag[ticker]["BUY signals blocked by open position"] += 1
                 next_level = pos["dips"] + 1
                 if (next_level <= 5 and pd.notna(prior_close) and
                     float(prior_close) <= float(pos["first_buy_price"]) * (1 - 0.05 * next_level)):
@@ -1248,19 +1228,22 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                 amount = float(next_initial_budget[ticker])
                 buy_fees = _maps_delivery_charges(amount, "BUY")
                 total_debit = amount + buy_fees["Total Charges (₹)"]
+                buy_diag[ticker]["Actionable BUY signals while flat"] += 1
                 if amount > 0 and cash >= total_debit:
                     units = amount / price
                     cash -= total_debit
                     positions[ticker] = {"units": units, "cost": total_debit, "entry_date": pd.Timestamp(day),
-                                         "first_buy_price": price, "negative_since": None, "dips": 0, "initial_budget": amount,
+                                         "first_buy_price": price, "negative_since": None, "priority_exit_armed": False, "dips": 0, "initial_budget": amount,
                                          "dip_budgets": list(next_dip_budget[ticker]),
                                          "buy_fees": buy_fees["Total Charges (₹)"]}
                     trades.append({"Date": day, "ETF": ticker, "Action": "INITIAL BUY", "Price (₹)": price,
                                    "Units": units, "Gross Amount (₹)": amount,
                                    "Charges (₹)": buy_fees["Total Charges (₹)"], "Amount (₹)": total_debit,
                                    "Realised P&L (₹)": 0.0,
-                                   "Reason": "RSI 30–40, close below 20-day SMA, and 20-day average volume >=20,000"})
+                                   "Reason": "Close below 20-day SMA and 20-day average volume >=20,000; RSI is not a BUY filter"})
                     cashflows[ticker].append((pd.Timestamp(day), -total_debit))
+                elif amount > 0:
+                    buy_diag[ticker]["BUY signals blocked by insufficient cash"] += 1
 
         holdings = 0.0
         for ticker, pos in positions.items():
@@ -1281,6 +1264,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
         if not ticker:
             continue
         ticker_trades = trade_df[trade_df["ETF"] == ticker] if not trade_df.empty else pd.DataFrame()
+        item.update(buy_diag.get(ticker, {}))
         item["Initial BUY executions"] = int((ticker_trades["Action"] == "INITIAL BUY").sum()) if not ticker_trades.empty else 0
         item["Dip BUY executions"] = int(ticker_trades["Action"].astype(str).str.startswith("DIP BUY").sum()) if not ticker_trades.empty else 0
         item["Completed SELL trades"] = int(ticker_trades["Action"].astype(str).str.startswith("SELL").sum()) if not ticker_trades.empty else 0
@@ -1649,7 +1633,7 @@ with etfs_tab:
 with etf_algo_tab:
     st.markdown("## 🤖 ETF Algo Trading — Historical Backtesting")
     st.caption("Phase 1: historical simulation only. No broker connection, no live orders and no automatic trading.")
-    st.warning("Historical simulation only. No live orders. This strategy never sells an ETF at a loss; capital can remain locked in a losing ETF for an extended period. Brokerage, taxes, spread and slippage are not modelled in this build.")
+    st.warning("Historical simulation only. No live orders. Estimated MAPS delivery charges are included in the backtest; actual contract-note charges may differ. Spread and slippage are not modelled. The no-loss rule can lock capital in a losing ETF for an extended period.")
     # Exact approved list supplied by the user; do not auto-add other ETFs.
     approved_etf_symbols = ["DIVOPPBEES.NS", "ITBEES.NS", "EVINDIA.NS", "TATAGOLD.NS",
         "ALPHA.NS", "ALPL30IETF.NS", "NV20IETF.NS", "OILIETF.NS", "FMCGIETF.NS",
@@ -1670,7 +1654,7 @@ with etf_algo_tab:
     if len(selected_symbols) < 2:
         st.warning("Only one ETF is selected. This backtest will test only that ETF, not the full approved ETF universe.")
     strategy_mode = "Strict (2 of 2)"
-    st.info("BUY: close below 20-day SMA and 20-day average volume >=20,000 units (RSI is not a BUY condition). SELL: at least 4% NET profit after estimated charges plus two consecutive fading-positive (light-green) MACD histogram bars. If net-negative for more than 6 months, priority exit at >=3% NET profit. No loss selling. Trade-wise compounding is isolated per ETF.")
+    st.info("BUY: close below 20-day SMA and 20-day average volume >=20,000 units (RSI is not a BUY condition). SELL: exit as soon as NET profit reaches 4% after estimated charges; MACD is not used. If net-negative for more than 6 months, priority exit at >=3% NET profit. No loss selling. Trade-wise compounding is isolated per ETF.")
     date_col1, date_col2, capital_col = st.columns(3)
     with date_col1:
         bt_start = st.date_input("Backtest start date", value=datetime(2023, 1, 1).date(), key="etf_bt_start")
@@ -1708,9 +1692,10 @@ with etf_algo_tab:
                 st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
         else:
             st.caption(f"Daily backtest · {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs tested: {result['symbols_tested']}")
-            st.info(f"Raw completed-candle Buy signals across tested ETFs: {result.get('total_buy_signals', 0):,}. Actual initial buys can be lower when cash is insufficient or an ETF already has an open position. Completed sells are further limited by the no-loss rule, the 4% net-profit + MACD exit confirmation, the 6-month priority-exit rule, and the maximum of one whole-ETF sale per day.")
+            st.info(f"Raw completed-candle Buy signals across tested ETFs: {result.get('total_buy_signals', 0):,}. Actual initial buys can be lower when cash is insufficient or an ETF already has an open position. Completed sells are limited by the no-loss rule, the 4% net-profit exit, the 6-month priority-exit rule, and the multiple whole-ETF sales per day.")
             if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
                 with st.expander("ETF-wise data and trade-count diagnostics", expanded=True):
+                    st.caption("Raw Buy Signals count every qualifying day. Actionable signals are counted only when the ETF is flat; blocked signals show whether an existing position or insufficient cash prevented a new entry.")
                     st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
             c1,c2,c3,c4=st.columns(4)
             c1.metric("Completed trades", f"{result['completed_trades']:,}")
@@ -1774,7 +1759,7 @@ with etf_algo_tab:
                 st.caption(f"Accounting checks passed: cash + open holdings = final value; starting capital + net P&L = final value (₹{result['expected_final_value']:,.2f}).")
             else:
                 st.error("Accounting reconciliation failed. Please do not rely on this backtest result.")
-            st.caption("Signals use completed daily candles and execute at the next available session close. Sell checks use the current session close. One whole ETF sale maximum per day; 6-month priority exits rank ahead of normal exits. No loss exits. Estimated MAPS NSE delivery charges are included in cash, cost basis, realised P&L and compounding; actual contract-note charges may differ. Spread and slippage are not modelled.")
+            st.caption("Signals use completed daily candles and execute at the next available session close. Sell checks use the current session close. Multiple ETF sales are allowed per day; 6-month priority exits rank ahead of normal 4% exits. No loss exits. Estimated MAPS NSE delivery charges are included in cash, cost basis, realised P&L and compounding; actual contract-note charges may differ. Spread and slippage are not modelled.")
 
     else:
         st.info("Choose ETFs and a historical date range, then run the backtest. The system will only simulate trades; it will not place real orders.")
