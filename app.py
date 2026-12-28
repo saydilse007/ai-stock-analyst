@@ -1333,10 +1333,11 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     unrealised = float(open_df["Unrealised P&L (₹)"].sum()) if not open_df.empty else 0.0
     final_value = float(daily_df["Portfolio Value (₹)"].iloc[-1])
     running_trade_amount = float(open_df["Market value (₹)"].sum()) if not open_df.empty else 0.0
-    # Total Amount is the reconciled portfolio NAV. Do not add open market value
-    # to starting capital and realised profit: that double-counts open-position principal.
+    # User-requested display formula (distinct from reconciled portfolio NAV):
+    # Starting Capital + Capital in Open Trades + Earned Beyond Principal.
     net = realised + unrealised
-    total_amount_display = final_value
+    open_invested_for_total = float(open_df["Invested (₹)"].sum()) if not open_df.empty else 0.0
+    total_amount_display = float(starting_capital) + open_invested_for_total + net
     years = max((pd.Timestamp(daily_df["Date"].iloc[-1])-pd.Timestamp(daily_df["Date"].iloc[0])).days/365.25, 1/365.25)
     total_return = final_value/float(starting_capital)-1 if starting_capital else 0.0
     cagr = (final_value/float(starting_capital))**(1/years)-1 if final_value > 0 and starting_capital > 0 else -1.0
@@ -1740,10 +1741,11 @@ with etf_algo_tab:
             c7.metric("Total return", f"{result['total_return']*100:.2f}%")
             c8.metric("Annualised return (CAGR)", f"{result['cagr']*100:.2f}%")
             c9,c10=st.columns(2)
-            c9.metric("Total Amount (Portfolio NAV)", f"₹{result['total_amount_display']:,.2f}")
-            c10.metric("Running Trade Amount (net market value)", f"₹{result['running_trade_amount']:,.2f}")
-            st.caption("Total Amount is the actual reconciled portfolio value: Initial Capital + Realised P&L + Unrealised P&L (after estimated exit charges). Running Trade Amount is already part of this value; adding it again would double-count the capital invested in open positions.")
-            st.caption(f"Realised P&L: ₹{result['realised_pnl']:,.2f} · Open-position P&L: ₹{result['unrealised_pnl']:,.2f} · Starting capital: ₹{result['starting_capital']:,.2f}")
+            c9.metric("TOTAL AMOUNT (Requested Formula)", f"₹{result['total_amount_display']:,.2f}")
+            c10.metric("Actual Portfolio NAV", f"₹{result['final_value']:,.2f}")
+            st.caption("Total Amount = Starting Capital + Capital in Open Trades (invested cost) + Earned Beyond Principal (net realised + unrealised P&L).")
+            st.caption(f"Starting Capital: ₹{result['starting_capital']:,.2f} + Open Trade Capital: ₹{result['open_invested']:,.2f} + Earned Beyond Principal: ₹{result['net_pnl']:,.2f}")
+            st.caption("Note: Requested Total Amount is a custom cumulative display, not the broker/account NAV. Open-trade capital is already funded from starting capital, so adding it again makes this figure higher than Actual Portfolio NAV.")
             if not result['daily'].empty:
                 st.line_chart(result['daily'].set_index('Date')[['Portfolio Value (₹)']], height=220)
             if not result['open'].empty:
