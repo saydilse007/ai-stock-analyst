@@ -572,14 +572,12 @@ CRYPTO_DIRECTORY = [
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _lookup_instruments_cached(q, market_choice, asset_type="stock"):
-    """Cached search with curated India ETF/stock and crypto results."""
+    """Cached India-only lookup. Keeps the selected instrument payload intact."""
     ql = (q or "").casefold().strip()
     if len(ql) < 2:
         return []
     found = []
     if asset_type == "etf":
-        # Search the full NSE-published ETF universe first (refreshed every 6 hours).
-        # Fall back to the curated list if NSE blocks the request or is unavailable.
         try:
             india_etfs = load_nse_etf_directory()
             directory_source = "NSE official ETF list"
@@ -601,13 +599,19 @@ def _lookup_instruments_cached(q, market_choice, asset_type="stock"):
                 found.append({"label": f"{name} · {symbol} · Crypto", "symbol": symbol,
                               "name": name, "exchange": "CRYPTO", "quote_type": "CRYPTOCURRENCY"})
     else:
-        for name, base in INDIAN_EQUITY_DIRECTORY:
-            if ql in name.casefold() or ql in base.casefold():
-                symbol = base + ".NS"
+        # Search the complete NSE EQ directory first; use curated aliases if NSE is down.
+        try:
+            equity_rows = load_nse_equity_directory()
+        except Exception:
+            equity_rows = INDIAN_EQUITY_DIRECTORY
+            equity_rows = [(name, base + ".NS") for name, base in equity_rows]
+        for name, symbol in equity_rows:
+            base = symbol.rsplit(".", 1)[0]
+            if ql in name.casefold() or ql in base.casefold() or ql in symbol.casefold():
                 found.append({"label": f"{name} · {symbol} · Indian Equity", "symbol": symbol,
                               "name": name, "exchange": "NSI", "quote_type": "EQUITY"})
-    # Yahoo search is a live provider feed, but one query can rank only a small
-    # subset. For ETF searches, merge multiple India-focused live query variants.
+
+    # Add Yahoo live matches as a secondary source; never allow non-Indian stocks/ETFs.
     results = []
     search_terms = [q]
     if asset_type == "etf":
@@ -626,37 +630,28 @@ def _lookup_instruments_cached(q, market_choice, asset_type="stock"):
         if not symbol:
             continue
         if asset_type == "etf":
-            is_etf = qt in {"ETF", "MUTUALFUND"} or symbol.upper().endswith(".NS") and any(
-                term in str(name).casefold() for term in ("etf", "fund", "bees"))
-            if not is_etf:
-                continue
-            # Strict India-only ETF universe. International underlying exposure is
-            # allowed only when the ETF itself is listed on NSE/BSE.
-            if not symbol.upper().endswith((".NS", ".BO")):
+            is_etf = qt in {"ETF", "MUTUALFUND"} or (symbol.upper().endswith((".NS", ".BO")) and any(
+                term in str(name).casefold() for term in ("etf", "fund", "bees")))
+            if not is_etf or not symbol.upper().endswith((".NS", ".BO")):
                 continue
         elif asset_type == "crypto":
             if not (qt in {"CRYPTOCURRENCY", "CRYPTO"} or symbol.upper().endswith(("-USD", "-USDT", "-BTC"))):
                 continue
-        else:
-            # Stocks must be Indian exchange listings; reject US/global equities.
-            if not symbol.upper().endswith((".NS", ".BO")):
-                continue
+        elif not symbol.upper().endswith((".NS", ".BO")):
+            continue
         if any(x["symbol"].casefold() == symbol.casefold() for x in found):
             continue
         found.append({"label": f"{name} · {symbol} · {qt or asset_type.upper()}", "symbol": symbol,
                       "name": str(name), "exchange": exch, "quote_type": qt or asset_type.upper()})
-    if asset_type == "stock":
+
+    if asset_type in {"stock", "etf"}:
         found.sort(key=lambda x: (
             0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1,
             0 if x["name"].casefold().startswith(ql) or x["symbol"].casefold().startswith(ql) else 1,
             x["name"].casefold()))
-    elif asset_type == "etf":
-        found.sort(key=lambda x: (0 if x["symbol"].upper().endswith((".NS", ".BO")) else 1,
-                                 0 if x["symbol"].casefold().startswith(ql) else 1,
-                                 x["name"].casefold()))
-        # Do not truncate NSE directory matches to 20: return the whole matching set.
-        return found[:100]
-    return found[:20]
+    else:
+        found.sort(key=lambda x: x["name"].casefold())
+    return found[:100 if asset_type == "etf" else 30]
 
 
 def search_instruments(query, market_choice, asset_type="stock"):
@@ -664,13 +659,14 @@ def search_instruments(query, market_choice, asset_type="stock"):
 
 
 def render_live_search(label, placeholder, key, asset_type="stock"):
-    """True type-ahead search: suggestions are fetched while the user types."""
+    """Autocomplete search returning the exact selected instrument, not re-searching its label."""
     def _suggest(searchterm: str):
         matches = _lookup_instruments_cached(searchterm, market, asset_type)
-        return [item["label"] for item in matches]
+        # streamlit-searchbox supports (display label, return value) tuples.
+        return [(item["label"], item) for item in matches]
 
     if LIVE_SEARCHBOX_AVAILABLE:
-        selected_label = st_searchbox(
+        selected = st_searchbox(
             _suggest,
             key=f"{key}_live_search",
             label=label,
@@ -678,19 +674,25 @@ def render_live_search(label, placeholder, key, asset_type="stock"):
             clear_on_submit=False,
             debounce=250,
         )
-        if not selected_label:
-            return None
-        query = str(selected_label).split(" · ", 1)[0]
-        matches = _lookup_instruments_cached(query, market, asset_type)
-        return next((item for item in matches if item["label"] == selected_label), None)
-    # Fallback prevents ModuleNotFoundError on deployments missing the package.
-    # Suggestions are shown live as the user types via the standard select box.
+        if isinstance(selected, dict):
+            return selected
+        # Backward compatibility if an older component version returns only text.
+        if selected:
+            matches = _lookup_instruments_cached(str(selected).split(" · ", 1)[0], market, asset_type)
+            return next((item for item in matches if item["label"] == selected), None)
+        return None
+
+    # Built-in fallback: live text input reruns and filters suggestions without a form submit.
     query = st.text_input(label, placeholder=placeholder, key=f"{key}_live_search_fallback")
-    matches = _lookup_instruments_cached(query, market, asset_type) if query.strip() else []
+    if len(query.strip()) < 2:
+        st.caption("Type at least 2 characters to see matching Indian instruments.")
+        return None
+    matches = _lookup_instruments_cached(query, market, asset_type)
     if not matches:
+        st.info("No matching Indian instrument found. Try its ticker or a shorter company/ETF name.")
         return None
     labels = [item["label"] for item in matches]
-    chosen = st.selectbox("Matching instruments", labels, key=f"{key}_live_search_matches")
+    chosen = st.selectbox("Suggestions — select an instrument", labels, key=f"{key}_live_search_matches")
     return next((item for item in matches if item["label"] == chosen), None)
 
 
@@ -960,38 +962,59 @@ def _maps_delivery_charges(turnover, side, brokerage_per_order=10.0, include_dp_
 
 
 def _calculate_xirr(cashflows):
-    """Annualised XIRR from dated cash flows; returns None when not solvable."""
-    flows = [(pd.Timestamp(d), float(v)) for d, v in cashflows if pd.notna(d) and np.isfinite(float(v))]
+    """Return a unique annualised XIRR; ambiguous multiple-root cases return None."""
+    flows = [(pd.Timestamp(d), float(v)) for d, v in cashflows
+             if pd.notna(d) and np.isfinite(float(v))]
     if not flows or not any(v < 0 for _, v in flows) or not any(v > 0 for _, v in flows):
         return None
-    flows.sort(key=lambda x: x[0])
+    # Aggregate same-day cash flows before solving.
+    grouped = {}
+    for d, v in flows:
+        key = d.normalize()
+        grouped[key] = grouped.get(key, 0.0) + v
+    flows = sorted((d, v) for d, v in grouped.items() if abs(v) > 1e-10)
+    if not flows or not any(v < 0 for _, v in flows) or not any(v > 0 for _, v in flows):
+        return None
     origin = flows[0][0]
     years = np.array([(d - origin).total_seconds() / 86400.0 / 365.25 for d, _ in flows], dtype=float)
     values = np.array([v for _, v in flows], dtype=float)
-    def npv(rate):
-        try:
-            return float(np.sum(values / np.power(1.0 + rate, years)))
-        except (OverflowError, ZeroDivisionError, FloatingPointError):
-            return float('nan')
-    lo, hi = -0.9999, 10.0
-    f_lo, f_hi = npv(lo), npv(hi)
-    while np.isfinite(f_lo) and np.isfinite(f_hi) and f_lo * f_hi > 0 and hi < 1_000_000:
-        hi = hi * 2.0 + 1.0
-        f_hi = npv(hi)
-    if not np.isfinite(f_lo) or not np.isfinite(f_hi) or f_lo * f_hi > 0:
-        return None
-    for _ in range(250):
-        mid = (lo + hi) / 2.0
-        f_mid = npv(mid)
-        if not np.isfinite(f_mid):
-            return None
-        if abs(f_mid) < 1e-7:
-            return mid * 100.0
-        if f_lo * f_mid <= 0:
-            hi, f_hi = mid, f_mid
+
+    # Solve in x=ln(1+r), which guarantees r > -100% and improves numerical stability.
+    def npv_x(x):
+        exponents = -x * years
+        exponents = np.clip(exponents, -700, 700)
+        return float(np.sum(values * np.exp(exponents)))
+
+    grid = np.linspace(np.log(0.0001), np.log(1001.0), 4001)
+    vals = [npv_x(float(x)) for x in grid]
+    brackets = []
+    for i in range(len(grid) - 1):
+        if vals[i] == 0:
+            brackets.append((grid[i], grid[i]))
+        elif vals[i] * vals[i + 1] < 0:
+            brackets.append((grid[i], grid[i + 1]))
+    roots = []
+    for lo, hi in brackets:
+        if lo == hi:
+            root = lo
         else:
-            lo, f_lo = mid, f_mid
-    return ((lo + hi) / 2.0) * 100.0
+            f_lo = npv_x(lo)
+            for _ in range(120):
+                mid = (lo + hi) / 2.0
+                f_mid = npv_x(mid)
+                if abs(f_mid) < 1e-7 or (hi - lo) < 1e-12:
+                    break
+                if f_lo * f_mid <= 0:
+                    hi = mid
+                else:
+                    lo, f_lo = mid, f_mid
+            root = (lo + hi) / 2.0
+        rate = float(np.expm1(root) * 100.0)
+        if not any(abs(rate - old) < 1e-5 for old in roots):
+            roots.append(rate)
+    # With multiple sign changes, XIRR may have multiple valid roots. Do not show
+    # an arbitrary one as if it were definitive.
+    return roots[0] if len(roots) == 1 else None
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -1242,9 +1265,10 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     unrealised = float(open_df["Unrealised P&L (₹)"].sum()) if not open_df.empty else 0.0
     final_value = float(daily_df["Portfolio Value (₹)"].iloc[-1])
     running_trade_amount = float(open_df["Market value (₹)"].sum()) if not open_df.empty else 0.0
-    # User-requested gross total: starting capital + realised profit + current running-trade market value.
-    total_amount_display = float(starting_capital) + realised + running_trade_amount
+    # Total Amount is the reconciled portfolio NAV. Do not add open market value
+    # to starting capital and realised profit: that double-counts open-position principal.
     net = realised + unrealised
+    total_amount_display = final_value
     years = max((pd.Timestamp(daily_df["Date"].iloc[-1])-pd.Timestamp(daily_df["Date"].iloc[0])).days/365.25, 1/365.25)
     total_return = final_value/float(starting_capital)-1 if starting_capital else 0.0
     cagr = (final_value/float(starting_capital))**(1/years)-1 if final_value > 0 and starting_capital > 0 else -1.0
@@ -1642,9 +1666,9 @@ with etf_algo_tab:
             c7.metric("Total return", f"{result['total_return']*100:.2f}%")
             c8.metric("Annualised return (CAGR)", f"{result['cagr']*100:.2f}%")
             c9,c10=st.columns(2)
-            c9.metric("Total Amount", f"₹{result['total_amount_display']:,.2f}")
+            c9.metric("Total Amount (Portfolio NAV)", f"₹{result['total_amount_display']:,.2f}")
             c10.metric("Running Trade Amount (net market value)", f"₹{result['running_trade_amount']:,.2f}")
-            st.caption("Total Amount card follows your requested formula: Initial Capital + Realised Profit + current Running Trade Market Value. It is a gross display metric, not the accounting portfolio NAV; Final Portfolio Value remains the reconciled NAV.")
+            st.caption("Total Amount is the actual reconciled portfolio value: Initial Capital + Realised P&L + Unrealised P&L (after estimated exit charges). Running Trade Amount is already part of this value; adding it again would double-count the capital invested in open positions.")
             st.caption(f"Realised P&L: ₹{result['realised_pnl']:,.2f} · Open-position P&L: ₹{result['unrealised_pnl']:,.2f} · Starting capital: ₹{result['starting_capital']:,.2f}")
             if not result['daily'].empty:
                 st.line_chart(result['daily'].set_index('Date')[['Portfolio Value (₹)']], height=220)
@@ -1679,12 +1703,13 @@ with etf_algo_tab:
                 st.download_button("Download trade history CSV",result['trades'].to_csv(index=False).encode('utf-8'),"etf_trade_history.csv","text/csv")
             if not result.get("etf_summary", pd.DataFrame()).empty:
                 st.markdown("### ETF-wise performance — complete backtest")
+                st.caption("ETF XIRR is calculated from that ETF's dated buy outflows, sell proceeds and ending open-position value. If the cash-flow pattern produces multiple valid XIRR roots, N/A is shown rather than displaying an arbitrary rate. Portfolio CAGR is a separate whole-portfolio measure.")
                 st.dataframe(
                     result["etf_summary"].style.format({
                         "Realised Profit (₹)": "₹{:,.2f}",
                         "Unrealised P&L (₹)": "₹{:,.2f}",
                         "Total P&L (₹)": "₹{:,.2f}",
-                        "XIRR (%)": "{:.2f}%"
+                        "XIRR (%)": lambda x: "N/A" if pd.isna(x) else f"{x:.2f}%"
                     }, na_rep="N/A"),
                     use_container_width=True, hide_index=True
                 )
