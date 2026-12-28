@@ -1190,12 +1190,10 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                 cash += proceeds
                 prior_initial = float(pos["initial_budget"])
                 prior_dip_budgets = list(pos["dip_budgets"])
-                if pos["dips"] == 0:
-                    initial_add = pnl
-                    dip_add_each = 0.0
-                else:
-                    initial_add = pnl * 0.50
-                    dip_add_each = (pnl * 0.50) / 5.0
+                # Trade-wise ETF-isolated compounding: 70% to next initial
+                # buy budget and 30% split equally across five dip tranches.
+                initial_add = pnl * 0.70
+                dip_add_each = (pnl * 0.30) / 5.0
                 next_initial_budget[ticker] = prior_initial + initial_add
                 next_dip_budget[ticker] = [x + dip_add_each for x in prior_dip_budgets]
                 profit_ledger.append({"Date": day, "ETF": ticker, "Trade #": sum(1 for x in comp_log if x["ETF"] == ticker) + 1,
