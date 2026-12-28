@@ -933,6 +933,67 @@ def _etf_rsi(close, period=14):
     return out
 
 
+def _maps_delivery_charges(turnover, side, brokerage_per_order=10.0, include_dp_on_sell=True):
+    """Estimate current MAPS NSE equity-delivery charges for one executed order.
+
+    Rates follow the MAPS public pricing page as checked 28-Dec-2026. This is an
+    estimate: actual contract notes, ETF-specific levies and rate changes prevail.
+    """
+    value = max(float(turnover), 0.0)
+    brokerage = min(float(brokerage_per_order), value) if value else 0.0
+    exchange = value * 0.0000307  # NSE equity delivery 0.00307%
+    sebi = value * (10.0 / 10_000_000.0)
+    if side == "BUY":
+        stt = value * 0.001       # delivery: 0.1% buy side
+        stamp = value * 0.00015   # 0.015% buy side
+        dp = 0.0
+    else:
+        stt = value * 0.001       # delivery: 0.1% sell side
+        stamp = 0.0
+        dp = 18.0 if include_dp_on_sell else 0.0
+    gst = 0.18 * (brokerage + exchange + sebi + dp)
+    total = brokerage + exchange + sebi + stt + stamp + gst + dp
+    return {"Brokerage (₹)": brokerage, "STT (₹)": stt,
+            "Exchange Charges (₹)": exchange, "SEBI Charges (₹)": sebi,
+            "Stamp Duty (₹)": stamp, "GST (₹)": gst,
+            "DP Charges (₹)": dp, "Total Charges (₹)": total}
+
+
+def _calculate_xirr(cashflows):
+    """Annualised XIRR from dated cash flows; returns None when not solvable."""
+    flows = [(pd.Timestamp(d), float(v)) for d, v in cashflows if pd.notna(d) and np.isfinite(float(v))]
+    if not flows or not any(v < 0 for _, v in flows) or not any(v > 0 for _, v in flows):
+        return None
+    flows.sort(key=lambda x: x[0])
+    origin = flows[0][0]
+    years = np.array([(d - origin).total_seconds() / 86400.0 / 365.25 for d, _ in flows], dtype=float)
+    values = np.array([v for _, v in flows], dtype=float)
+    def npv(rate):
+        try:
+            return float(np.sum(values / np.power(1.0 + rate, years)))
+        except (OverflowError, ZeroDivisionError, FloatingPointError):
+            return float('nan')
+    lo, hi = -0.9999, 10.0
+    f_lo, f_hi = npv(lo), npv(hi)
+    while np.isfinite(f_lo) and np.isfinite(f_hi) and f_lo * f_hi > 0 and hi < 1_000_000:
+        hi = hi * 2.0 + 1.0
+        f_hi = npv(hi)
+    if not np.isfinite(f_lo) or not np.isfinite(f_hi) or f_lo * f_hi > 0:
+        return None
+    for _ in range(250):
+        mid = (lo + hi) / 2.0
+        f_mid = npv(mid)
+        if not np.isfinite(f_mid):
+            return None
+        if abs(f_mid) < 1e-7:
+            return mid * 100.0
+        if f_lo * f_mid <= 0:
+            hi, f_hi = mid, f_mid
+        else:
+            lo, f_lo = mid, f_mid
+    return ((lo + hi) / 2.0) * 100.0
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000,
                           strategy_mode="Strict (2 of 2)", initial_trade_amount=5000,
@@ -941,7 +1002,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
 
     No loss exits. Normal exit: >=4% gross return plus two consecutive fading-positive
     MACD histogram bars. A position held negative for >6 calendar months gets a
-    priority exit at >=3% gross return. Charges are not modelled in this version.
+    priority exit at >=3% net return. Estimated MAPS NSE delivery charges are included.
     """
     if not symbols:
         return {"error": "Select at least one ETF."}
@@ -1012,7 +1073,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     dates = sorted(set().union(*(set(f.index) for f in frames.values())))
     cash = trading_capital
     positions = {t: {"units": 0.0, "cost": 0.0, "entry_date": None, "first_buy_price": None,
-                     "dips": 0, "initial_budget": 0.0, "dip_budgets": []} for t in frames}
+                     "dips": 0, "initial_budget": 0.0, "dip_budgets": [], "buy_fees": 0.0} for t in frames}
     next_initial_budget = {t: float(initial_trade_amount) for t in frames}
     next_dip_budget = {t: [float(buy_on_dip_total) for _ in range(5)] for t in frames}
     trades, daily, comp_log, profit_ledger = [], [], [], []
@@ -1027,26 +1088,31 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             row = hist.loc[day]
             price = float(row["Close"])
             avg_cost = pos["cost"] / pos["units"]
-            gross_return = price / avg_cost - 1.0
-            if gross_return < 0:
+            estimated_exit_fee = _maps_delivery_charges(pos["units"] * price, "SELL")["Total Charges (₹)"]
+            net_exit_value = pos["units"] * price - estimated_exit_fee
+            net_pnl_if_sold = net_exit_value - pos["cost"]
+            net_return = net_pnl_if_sold / pos["cost"] if pos["cost"] > 0 else -1.0
+            if net_return < 0:
                 if pos.get("negative_since") is None:
                     pos["negative_since"] = pd.Timestamp(day)
             else:
                 pos["negative_since"] = None
             negative_over_six_months = (pos.get("negative_since") is not None and
                 (pd.Timestamp(day) - pd.Timestamp(pos["negative_since"])).days > 183)
-            if negative_over_six_months and gross_return >= 0.03:
-                eligible_priority.append((gross_return, ticker, price, "Held negative for over 6 months; priority exit at >=3% profit"))
-            elif gross_return >= 0.04 and bool(row["SELL_MACD_SIGNAL"]):
-                eligible_normal.append((gross_return, ticker, price, ">=4% profit and two consecutive fading-positive MACD histogram bars"))
+            if negative_over_six_months and net_return >= 0.03:
+                eligible_priority.append((net_return, ticker, price, "Held negative for over 6 months; priority exit at >=3% net profit"))
+            elif net_return >= 0.04 and bool(row["SELL_MACD_SIGNAL"]):
+                eligible_normal.append((net_return, ticker, price, ">=4% net profit and two consecutive fading-positive MACD histogram bars"))
         candidates = eligible_priority if eligible_priority else eligible_normal
         sold_today = set()
         if candidates:
             gain_pct, ticker, price, reason = max(candidates, key=lambda x: x[0])
             pos = positions[ticker]
-            proceeds = pos["units"] * price
+            gross_proceeds = pos["units"] * price
+            sell_fees = _maps_delivery_charges(gross_proceeds, "SELL")
+            proceeds = gross_proceeds - sell_fees["Total Charges (₹)"]
             pnl = proceeds - pos["cost"]
-            # Guardrail: the system must never execute a loss sale.
+            # Guardrail: never execute a loss sale after estimated charges.
             if pnl > 0:
                 cash += proceeds
                 prior_initial = float(pos["initial_budget"])
@@ -1060,7 +1126,11 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                 next_initial_budget[ticker] = prior_initial + initial_add
                 next_dip_budget[ticker] = [x + dip_add_each for x in prior_dip_budgets]
                 profit_ledger.append({"Date": day, "ETF": ticker, "Trade #": sum(1 for x in comp_log if x["ETF"] == ticker) + 1,
-                                      "Net realised P&L before fees (₹)": pnl,
+                                      "Gross Sale Value (₹)": gross_proceeds,
+                                      "Buy Charges (₹)": pos.get("buy_fees", 0.0),
+                                      "Sell Charges (₹)": sell_fees["Total Charges (₹)"],
+                                      "Total Trade Charges (₹)": pos.get("buy_fees", 0.0) + sell_fees["Total Charges (₹)"],
+                                      "Net realised P&L after fees (₹)": pnl,
                                       "Profit to next Initial Buy (₹)": initial_add,
                                       "Profit added per Dip level (₹)": dip_add_each,
                                       "Next Initial Buy Budget (₹)": next_initial_budget[ticker],
@@ -1074,11 +1144,12 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                                  "Next Dip Amount per Level (₹)": next_dip_budget[ticker][0],
                                  "Exit Reason": reason})
                 trades.append({"Date": day, "ETF": ticker, "Action": "SELL ALL", "Price (₹)": price,
-                               "Units": pos["units"], "Amount (₹)": proceeds, "Realised P&L (₹)": pnl,
-                               "Return %": gain_pct * 100, "Reason": reason})
+                               "Units": pos["units"], "Gross Amount (₹)": gross_proceeds,
+                               "Charges (₹)": sell_fees["Total Charges (₹)"], "Amount (₹)": proceeds,
+                               "Realised P&L (₹)": pnl, "Return %": gain_pct * 100, "Reason": reason})
                 cashflows[ticker].append((pd.Timestamp(day), proceeds))
                 positions[ticker] = {"units": 0.0, "cost": 0.0, "entry_date": None, "first_buy_price": None,
-                                     "negative_since": None, "dips": 0, "initial_budget": 0.0, "dip_budgets": []}
+                                     "negative_since": None, "dips": 0, "initial_budget": 0.0, "dip_budgets": [], "buy_fees": 0.0}
                 sold_today.add(ticker)
 
         # Entry and averaging orders are filled at today's close using prior-session signals.
@@ -1094,37 +1165,47 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                 if (next_level <= 5 and pd.notna(prior_close) and
                     float(prior_close) <= float(pos["first_buy_price"]) * (1 - 0.05 * next_level)):
                     amount = float(pos["dip_budgets"][pos["dips"]])
-                    if amount > 0 and cash >= amount:
+                    buy_fees = _maps_delivery_charges(amount, "BUY")
+                    total_debit = amount + buy_fees["Total Charges (₹)"]
+                    if amount > 0 and cash >= total_debit:
                         units = amount / price
-                        cash -= amount
+                        cash -= total_debit
                         pos["units"] += units
-                        pos["cost"] += amount
+                        pos["cost"] += total_debit
+                        pos["buy_fees"] = pos.get("buy_fees", 0.0) + buy_fees["Total Charges (₹)"]
                         pos["dips"] += 1
                         trades.append({"Date": day, "ETF": ticker, "Action": f"DIP BUY {pos['dips']}/5",
-                                       "Price (₹)": price, "Units": units, "Amount (₹)": amount,
+                                       "Price (₹)": price, "Units": units, "Gross Amount (₹)": amount,
+                                       "Charges (₹)": buy_fees["Total Charges (₹)"], "Amount (₹)": total_debit,
                                        "Realised P&L (₹)": 0.0,
                                        "Reason": f"Prior close reached {5*next_level}% below first purchase price"})
-                        cashflows[ticker].append((pd.Timestamp(day), -amount))
+                        cashflows[ticker].append((pd.Timestamp(day), -total_debit))
             elif bool(row["BUY_EXEC_SIGNAL"]):
                 amount = float(next_initial_budget[ticker])
-                # Require room for the complete initial + all five dip allocations.
-                required = amount + sum(next_dip_budget[ticker])
-                if amount > 0 and cash >= required:
+                buy_fees = _maps_delivery_charges(amount, "BUY")
+                total_debit = amount + buy_fees["Total Charges (₹)"]
+                if amount > 0 and cash >= total_debit:
                     units = amount / price
-                    cash -= amount
-                    positions[ticker] = {"units": units, "cost": amount, "entry_date": pd.Timestamp(day),
+                    cash -= total_debit
+                    positions[ticker] = {"units": units, "cost": total_debit, "entry_date": pd.Timestamp(day),
                                          "first_buy_price": price, "negative_since": None, "dips": 0, "initial_budget": amount,
-                                         "dip_budgets": list(next_dip_budget[ticker])}
+                                         "dip_budgets": list(next_dip_budget[ticker]),
+                                         "buy_fees": buy_fees["Total Charges (₹)"]}
                     trades.append({"Date": day, "ETF": ticker, "Action": "INITIAL BUY", "Price (₹)": price,
-                                   "Units": units, "Amount (₹)": amount, "Realised P&L (₹)": 0.0,
+                                   "Units": units, "Gross Amount (₹)": amount,
+                                   "Charges (₹)": buy_fees["Total Charges (₹)"], "Amount (₹)": total_debit,
+                                   "Realised P&L (₹)": 0.0,
                                    "Reason": "RSI 30–40, close below 20-day SMA, and 20-day average volume >=20,000"})
-                    cashflows[ticker].append((pd.Timestamp(day), -amount))
+                    cashflows[ticker].append((pd.Timestamp(day), -total_debit))
 
         holdings = 0.0
         for ticker, pos in positions.items():
             if pos["units"] > 0:
                 prior = frames[ticker].loc[:day, "Close"].dropna()
-                if len(prior): holdings += pos["units"] * float(prior.iloc[-1])
+                if len(prior):
+                    gross_mark = pos["units"] * float(prior.iloc[-1])
+                    estimated_exit_cost = _maps_delivery_charges(gross_mark, "SELL")["Total Charges (₹)"]
+                    holdings += gross_mark - estimated_exit_cost
         daily.append({"Date": day, "Cash (₹)": cash, "Protected Reserve (₹)": cash_reserve,
                       "Holdings (₹)": holdings, "Portfolio Value (₹)": cash + cash_reserve + holdings})
 
@@ -1134,17 +1215,25 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     end_date_actual = pd.Timestamp(daily_df["Date"].iloc[-1])
     for ticker, pos in positions.items():
         last_price = float(frames[ticker]["Close"].dropna().iloc[-1])
-        market_value = pos["units"] * last_price
+        gross_market_value = pos["units"] * last_price
+        estimated_exit_fee = _maps_delivery_charges(gross_market_value, "SELL")["Total Charges (₹)"] if pos["units"] > 0 else 0.0
+        market_value = gross_market_value - estimated_exit_fee
         if pos["units"] > 0:
             open_rows.append({"ETF": ticker, "Units": pos["units"], "Invested (₹)": pos["cost"],
-                              "Market value (₹)": market_value, "Unrealised P&L (₹)": market_value-pos["cost"],
+                              "Market value (₹)": market_value, "Estimated Exit Charges (₹)": estimated_exit_fee,
+                              "Unrealised P&L (₹)": market_value-pos["cost"],
                               "Days held": (end_date_actual-pd.Timestamp(pos["entry_date"])).days,
                               "Dip buys used": pos["dips"], "Next Initial Buy Budget (₹)": next_initial_budget[ticker]})
         ticker_trades = trade_df[trade_df["ETF"] == ticker] if not trade_df.empty else pd.DataFrame()
         realised_etf = float(ticker_trades.loc[ticker_trades["Action"].str.startswith("SELL"), "Realised P&L (₹)"].sum()) if not ticker_trades.empty else 0.0
         unrealised_etf = market_value-pos["cost"] if pos["units"] > 0 else 0.0
+        etf_xirr_flows = list(cashflows.get(ticker, []))
+        if pos["units"] > 0 and market_value > 0:
+            etf_xirr_flows.append((end_date_actual, market_value))
+        etf_xirr = _calculate_xirr(etf_xirr_flows)
         etf_summary.append({"ETF": ticker, "Realised Profit (₹)": realised_etf,
                             "Unrealised P&L (₹)": unrealised_etf, "Total P&L (₹)": realised_etf+unrealised_etf,
+                            "XIRR (%)": etf_xirr,
                             "Next Initial Buy Budget (₹)": next_initial_budget[ticker],
                             "Next Dip Amount per Level (₹)": next_dip_budget[ticker][0]})
     open_df = pd.DataFrame(open_rows)
@@ -1152,6 +1241,9 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
     realised = float(trade_df.loc[trade_df["Action"].str.startswith("SELL"), "Realised P&L (₹)"].sum()) if not trade_df.empty else 0.0
     unrealised = float(open_df["Unrealised P&L (₹)"].sum()) if not open_df.empty else 0.0
     final_value = float(daily_df["Portfolio Value (₹)"].iloc[-1])
+    running_trade_amount = float(open_df["Market value (₹)"].sum()) if not open_df.empty else 0.0
+    # User-requested gross total: starting capital + realised profit + current running-trade market value.
+    total_amount_display = float(starting_capital) + realised + running_trade_amount
     net = realised + unrealised
     years = max((pd.Timestamp(daily_df["Date"].iloc[-1])-pd.Timestamp(daily_df["Date"].iloc[0])).days/365.25, 1/365.25)
     total_return = final_value/float(starting_capital)-1 if starting_capital else 0.0
@@ -1179,7 +1271,8 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             "etf_profit_carry_forward": pd.DataFrame(profit_ledger), "etf_summary": etf_summary_df,
             "monthly_successful_trades": monthly_successful, "starting_capital": float(starting_capital),
             "protected_cash_reserve": cash_reserve, "trading_capital": trading_capital,
-            "final_value": final_value, "total_return": total_return, "cagr": cagr,
+            "final_value": final_value, "total_amount_display": total_amount_display,
+            "running_trade_amount": running_trade_amount, "total_return": total_return, "cagr": cagr,
             "realised_pnl": realised, "unrealised_pnl": unrealised, "net_pnl": net,
             "completed_trades": completed, "buy_executions": buys, "open_positions": len(open_rows),
             "open_invested": invested, "diagnostics": pd.DataFrame(diagnostics),
@@ -1500,7 +1593,7 @@ with etf_algo_tab:
     if len(selected_symbols) < 2:
         st.warning("Only one ETF is selected. This backtest will test only that ETF, not the full approved ETF universe.")
     strategy_mode = "Strict (2 of 2)"
-    st.info("BUY: RSI 30–40, close below 20-day SMA, and 20-day average volume >=20,000 units. SELL: at least 4% profit plus two consecutive fading-positive (light-green) MACD histogram bars. If held negative for more than 6 months, priority exit at >=3% profit. No loss selling. Trade-wise compounding is isolated per ETF.")
+    st.info("BUY: RSI 30–40, close below 20-day SMA, and 20-day average volume >=20,000 units. SELL: at least 4% NET profit after estimated charges plus two consecutive fading-positive (light-green) MACD histogram bars. If net-negative for more than 6 months, priority exit at >=3% NET profit. No loss selling. Trade-wise compounding is isolated per ETF.")
     date_col1, date_col2, capital_col = st.columns(3)
     with date_col1:
         bt_start = st.date_input("Backtest start date", value=datetime(2023, 1, 1).date(), key="etf_bt_start")
@@ -1516,7 +1609,7 @@ with etf_algo_tab:
         buy_on_dip_total = st.number_input("Buy amount per dip level (₹)", min_value=100, max_value=1000000, value=1000, step=100, key="etf_buy_on_dip_total")
     st.caption(f"₹1,00,000 protected reserve; available trading cash ₹{bt_capital-100000:,.0f}. Each ETF begins with ₹{initial_trade_amount:,.0f} initial budget and five ₹{buy_on_dip_total:,.0f} dip tranches. Dip levels are 5%, 10%, 15%, 20%, and 25% below the first purchase price. After a profitable trade with no dips, 100% of profit increases that ETF's next initial budget. If one or more dips were used, profit is split 50/50: half to that ETF's next initial budget and half equally across its five dip tranches. No ETF's profit is shared with another ETF.")
     st.markdown("**Backtest rules**")
-    st.markdown(f"- Approved universe: exactly the 28 ETFs you last supplied; up to 28 can be selected.\n- Entry: RSI 30–40, closing price below 20-day SMA, and 20-day average volume >=20,000 units.\n- Dip buys: 5 levels at 5%, 10%, 15%, 20%, and 25% below first purchase price; ₹{buy_on_dip_total:,.0f} starting amount per level.\n- Normal exit: >=4% above weighted average cost AND two consecutive positive but declining MACD histogram bars (light green).\n- Priority exit: if ETF has stayed below weighted average cost continuously for more than 6 months, sell at >=3% profit; highest-profit eligible ETF gets priority. Maximum one ETF sale per day.\n- Never sell at a loss. If cash is insufficient, skip the new buy; never use the protected reserve or overspend.\n- Trade-wise compounding is applied after each profitable sale, within that ETF only. Fees, taxes and slippage are not modelled yet; reported P&L is before charges.")
+    st.markdown(f"- Approved universe: exactly the 28 ETFs you last supplied; up to 28 can be selected.\n- Entry: RSI 30–40, closing price below 20-day SMA, and 20-day average volume >=20,000 units.\n- Dip buys: 5 levels at 5%, 10%, 15%, 20%, and 25% below first purchase price; ₹{buy_on_dip_total:,.0f} starting amount per level.\n- Normal exit: >=4% NET profit after estimated charges AND two consecutive positive but declining MACD histogram bars (light green).\n- Priority exit: if ETF has remained net-negative continuously for more than 6 months, sell at >=3% NET profit; highest-net-profit eligible ETF gets priority. Maximum one ETF sale per day.\n- Never sell at a loss. If cash is insufficient, skip the new buy; never use the protected reserve or overspend.\n- Trade-wise compounding is applied after each profitable sale, within that ETF only. Estimated MAPS NSE delivery brokerage, STT, exchange/SEBI charges, stamp duty, GST and sell-side DP charge are included; actual contract-note charges may differ. Slippage is not modelled.")
     if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
         if bt_start >= bt_end:
             st.error("Start date must be earlier than end date.")
@@ -1548,6 +1641,10 @@ with etf_algo_tab:
             c6.metric("Final portfolio value", f"₹{result['final_value']:,.0f}")
             c7.metric("Total return", f"{result['total_return']*100:.2f}%")
             c8.metric("Annualised return (CAGR)", f"{result['cagr']*100:.2f}%")
+            c9,c10=st.columns(2)
+            c9.metric("Total Amount", f"₹{result['total_amount_display']:,.2f}")
+            c10.metric("Running Trade Amount (net market value)", f"₹{result['running_trade_amount']:,.2f}")
+            st.caption("Total Amount card follows your requested formula: Initial Capital + Realised Profit + current Running Trade Market Value. It is a gross display metric, not the accounting portfolio NAV; Final Portfolio Value remains the reconciled NAV.")
             st.caption(f"Realised P&L: ₹{result['realised_pnl']:,.2f} · Open-position P&L: ₹{result['unrealised_pnl']:,.2f} · Starting capital: ₹{result['starting_capital']:,.2f}")
             if not result['daily'].empty:
                 st.line_chart(result['daily'].set_index('Date')[['Portfolio Value (₹)']], height=220)
@@ -1562,16 +1659,22 @@ with etf_algo_tab:
                 st.caption("Each profitable completed trade immediately updates the next trade's budgets for that same ETF. No cross-ETF profit sharing and no month-end pooling.")
                 compounding_df = result['compounding'].copy()
                 # Format only numeric columns; Date and ETF are text/date fields.
-                currency_columns = compounding_df.select_dtypes(include=["number"]).columns.tolist()
+                currency_columns = [c for c in compounding_df.select_dtypes(include=["number"]).columns
+                                    if c not in {"Trade #", "Dip Buys used"}]
                 st.dataframe(
-                    compounding_df.style.format({c: "₹{:,.2f}" for c in currency_columns}),
+                    compounding_df.style.format({**{c: "₹{:,.2f}" for c in currency_columns},
+                                                 "Trade #": "{:.0f}", "Dip Buys used": "{:.0f}"}),
                     use_container_width=True, hide_index=True
                 )
             if not result.get("etf_profit_carry_forward", pd.DataFrame()).empty:
                 st.markdown("### ETF-wise Profit Carry-Forward Ledger")
                 st.caption("ETF-wise trade profit and the exact next Initial Buy / Dip budgets. Profit is reinvested only within the same ETF according to whether its previous trade used any dip buys.")
                 etf_carry_df = result["etf_profit_carry_forward"].copy()
-                st.dataframe(etf_carry_df.style.format({c: "₹{:,.2f}" for c in etf_carry_df.select_dtypes(include=["number"]).columns}), use_container_width=True, hide_index=True)
+                carry_currency_cols = [c for c in etf_carry_df.select_dtypes(include=["number"]).columns
+                                       if c not in {"Trade #", "Dip Buys used"}]
+                st.dataframe(etf_carry_df.style.format({**{c: "₹{:,.2f}" for c in carry_currency_cols},
+                                                        "Trade #": "{:.0f}", "Dip Buys used": "{:.0f}"}),
+                             use_container_width=True, hide_index=True)
             if not result['trades'].empty:
                 st.download_button("Download trade history CSV",result['trades'].to_csv(index=False).encode('utf-8'),"etf_trade_history.csv","text/csv")
             if not result.get("etf_summary", pd.DataFrame()).empty:
@@ -1581,7 +1684,7 @@ with etf_algo_tab:
                         "Realised Profit (₹)": "₹{:,.2f}",
                         "Unrealised P&L (₹)": "₹{:,.2f}",
                         "Total P&L (₹)": "₹{:,.2f}",
-                        "CAGR / Annualised XIRR (%)": "{:.2f}%"
+                        "XIRR (%)": "{:.2f}%"
                     }, na_rep="N/A"),
                     use_container_width=True, hide_index=True
                 )
@@ -1589,7 +1692,7 @@ with etf_algo_tab:
                 st.caption(f"Accounting checks passed: cash + open holdings = final value; starting capital + net P&L = final value (₹{result['expected_final_value']:,.2f}).")
             else:
                 st.error("Accounting reconciliation failed. Please do not rely on this backtest result.")
-            st.caption("Signals use completed daily candles and execute at the next available session close. Sell checks use the current session close. One whole ETF sale maximum per day; 6-month priority exits rank ahead of normal exits. No loss exits. Brokerage, taxes, spread and slippage are not modelled, so displayed realised profit is pre-charge.")
+            st.caption("Signals use completed daily candles and execute at the next available session close. Sell checks use the current session close. One whole ETF sale maximum per day; 6-month priority exits rank ahead of normal exits. No loss exits. Estimated MAPS NSE delivery charges are included in cash, cost basis, realised P&L and compounding; actual contract-note charges may differ. Spread and slippage are not modelled.")
 
     else:
         st.info("Choose ETFs and a historical date range, then run the backtest. The system will only simulate trades; it will not place real orders.")
