@@ -659,41 +659,83 @@ def search_instruments(query, market_choice, asset_type="stock"):
 
 
 def render_live_search(label, placeholder, key, asset_type="stock"):
-    """Autocomplete search returning the exact selected instrument, not re-searching its label."""
+    """Live autocomplete with resilient handling of component return types."""
     def _suggest(searchterm: str):
-        matches = _lookup_instruments_cached(searchterm, market, asset_type)
-        # streamlit-searchbox supports (display label, return value) tuples.
-        return [(item["label"], item) for item in matches]
+        try:
+            matches = _lookup_instruments_cached(searchterm or "", market, asset_type)
+            st.session_state[f"{key}_search_result_map"] = {item["label"]: item for item in matches}
+            return [(item["label"], item) for item in matches]
+        except Exception:
+            return []
 
     if LIVE_SEARCHBOX_AVAILABLE:
-        selected = st_searchbox(
-            _suggest,
-            key=f"{key}_live_search",
-            label=label,
-            placeholder=placeholder,
-            clear_on_submit=False,
-            debounce=250,
-        )
-        if isinstance(selected, dict):
-            return selected
-        # Backward compatibility if an older component version returns only text.
-        if selected:
-            matches = _lookup_instruments_cached(str(selected).split(" · ", 1)[0], market, asset_type)
-            return next((item for item in matches if item["label"] == selected), None)
-        return None
+        try:
+            selected = st_searchbox(
+                _suggest,
+                key=f"{key}_live_search",
+                label=label,
+                placeholder=placeholder,
+                clear_on_submit=False,
+                debounce=250,
+                default=None,
+            )
+            if isinstance(selected, dict) and selected.get("symbol"):
+                return selected
+            # Some component versions serialize tuple results differently.
+            if isinstance(selected, (tuple, list)) and len(selected) >= 2:
+                candidate = selected[1]
+                if isinstance(candidate, dict) and candidate.get("symbol"):
+                    return candidate
+                selected = selected[0]
+            if isinstance(selected, str) and selected.strip():
+                option_map = st.session_state.get(f"{key}_search_result_map", {})
+                exact = option_map.get(selected)
+                if exact:
+                    return exact
+                # Fallback for component versions returning only the ticker text.
+                token = selected.strip().upper()
+                return next((item for item in option_map.values()
+                             if item["symbol"].upper() == token), None)
+        except Exception as exc:
+            st.caption(f"Live suggestion component unavailable; using built-in search. ({type(exc).__name__})")
 
-    # Built-in fallback: live text input reruns and filters suggestions without a form submit.
-    query = st.text_input(label, placeholder=placeholder, key=f"{key}_live_search_fallback")
-    if len(query.strip()) < 2:
-        st.caption("Type at least 2 characters to see matching Indian instruments.")
+    # Native fallback: suggestions update on each Streamlit rerun and do not
+    # depend on the optional custom component being installed.
+    query = st.text_input(label, placeholder=placeholder, key=f"{key}_native_query")
+    q = (query or "").strip()
+    if len(q) < 2:
+        st.caption("Type at least 2 characters. Suggestions are restricted to Indian listings.")
         return None
-    matches = _lookup_instruments_cached(query, market, asset_type)
+    try:
+        matches = _lookup_instruments_cached(q, market, asset_type)
+    except Exception as exc:
+        st.error(f"Search lookup failed: {exc}")
+        return None
     if not matches:
-        st.info("No matching Indian instrument found. Try its ticker or a shorter company/ETF name.")
+        # Allow a direct Indian ticker lookup as a last resort, never a global symbol.
+        token = q.upper().replace(" ", "")
+        if asset_type in {"stock", "etf"} and re.fullmatch(r"[A-Z0-9&._-]{2,24}", token):
+            if token.endswith((".NS", ".BO")):
+                symbol = token
+            else:
+                symbol = token + ".NS"
+            matches = [{"label": f"{token} · {symbol} · Direct Indian ticker",
+                        "symbol": symbol, "name": token, "exchange": "NSI",
+                        "quote_type": "ETF" if asset_type == "etf" else "EQUITY"}]
+    if not matches:
+        st.info("No Indian match found. Try the NSE ticker (without .NS) or a shorter company/ETF name.")
         return None
     labels = [item["label"] for item in matches]
-    chosen = st.selectbox("Suggestions — select an instrument", labels, key=f"{key}_live_search_matches")
-    return next((item for item in matches if item["label"] == chosen), None)
+    selected_label = st.selectbox(
+        "Matching instruments — choose one",
+        options=labels,
+        index=None,
+        placeholder="Select a matching instrument…",
+        key=f"{key}_native_matches",
+    )
+    if not selected_label:
+        return None
+    return next((item for item in matches if item["label"] == selected_label), None)
 
 
 def analyse(symbol):
@@ -1078,7 +1120,6 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             fading = (hist["MACD_HIST"] > 0) & (hist["MACD_HIST"] < hist["MACD_HIST"].shift(1))
             hist["MACD_TWO_LIGHT_GREEN"] = fading & fading.shift(1).fillna(False)
             hist["BUY_SIGNAL"] = (
-                hist["RSI"].between(30, 40, inclusive="both") &
                 (close < hist["SMA20"]) &
                 (hist["AVG_VOL20"] >= 20000)
             )
@@ -1233,6 +1274,17 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
                       "Holdings (₹)": holdings, "Portfolio Value (₹)": cash + cash_reserve + holdings})
 
     trade_df = pd.DataFrame(trades)
+    # Per-ETF execution diagnostics make a low trade count explainable instead
+    # of silently presenting only the final count.
+    for item in diagnostics:
+        ticker = item.get("ETF")
+        if not ticker:
+            continue
+        ticker_trades = trade_df[trade_df["ETF"] == ticker] if not trade_df.empty else pd.DataFrame()
+        item["Initial BUY executions"] = int((ticker_trades["Action"] == "INITIAL BUY").sum()) if not ticker_trades.empty else 0
+        item["Dip BUY executions"] = int(ticker_trades["Action"].astype(str).str.startswith("DIP BUY").sum()) if not ticker_trades.empty else 0
+        item["Completed SELL trades"] = int(ticker_trades["Action"].astype(str).str.startswith("SELL").sum()) if not ticker_trades.empty else 0
+        item["Open position at end"] = bool(positions[ticker]["units"] > 0) if ticker in positions else False
     daily_df = pd.DataFrame(daily)
     open_rows, etf_summary = [], []
     end_date_actual = pd.Timestamp(daily_df["Date"].iloc[-1])
@@ -1300,6 +1352,7 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             "realised_pnl": realised, "unrealised_pnl": unrealised, "net_pnl": net,
             "completed_trades": completed, "buy_executions": buys, "open_positions": len(open_rows),
             "open_invested": invested, "diagnostics": pd.DataFrame(diagnostics),
+            "total_buy_signals": int(sum(int(x.get("Buy signals", 0) or 0) for x in diagnostics)),
             "symbols_requested": len(tickers), "symbols_tested": len(frames),
             "data_start": min(x.index.min() for x in frames.values()), "data_end": max(x.index.max() for x in frames.values()),
             "accounting_reconciliation_ok": cash_holdings_ok and profit_reconciliation_ok,
@@ -1617,7 +1670,7 @@ with etf_algo_tab:
     if len(selected_symbols) < 2:
         st.warning("Only one ETF is selected. This backtest will test only that ETF, not the full approved ETF universe.")
     strategy_mode = "Strict (2 of 2)"
-    st.info("BUY: RSI 30–40, close below 20-day SMA, and 20-day average volume >=20,000 units. SELL: at least 4% NET profit after estimated charges plus two consecutive fading-positive (light-green) MACD histogram bars. If net-negative for more than 6 months, priority exit at >=3% NET profit. No loss selling. Trade-wise compounding is isolated per ETF.")
+    st.info("BUY: close below 20-day SMA and 20-day average volume >=20,000 units (RSI is not a BUY condition). SELL: at least 4% NET profit after estimated charges plus two consecutive fading-positive (light-green) MACD histogram bars. If net-negative for more than 6 months, priority exit at >=3% NET profit. No loss selling. Trade-wise compounding is isolated per ETF.")
     date_col1, date_col2, capital_col = st.columns(3)
     with date_col1:
         bt_start = st.date_input("Backtest start date", value=datetime(2023, 1, 1).date(), key="etf_bt_start")
@@ -1633,7 +1686,7 @@ with etf_algo_tab:
         buy_on_dip_total = st.number_input("Buy amount per dip level (₹)", min_value=100, max_value=1000000, value=1000, step=100, key="etf_buy_on_dip_total")
     st.caption(f"₹1,00,000 protected reserve; available trading cash ₹{bt_capital-100000:,.0f}. Each ETF begins with ₹{initial_trade_amount:,.0f} initial budget and five ₹{buy_on_dip_total:,.0f} dip tranches. Dip levels are 5%, 10%, 15%, 20%, and 25% below the first purchase price. After a profitable trade with no dips, 100% of profit increases that ETF's next initial budget. If one or more dips were used, profit is split 50/50: half to that ETF's next initial budget and half equally across its five dip tranches. No ETF's profit is shared with another ETF.")
     st.markdown("**Backtest rules**")
-    st.markdown(f"- Approved universe: exactly the 28 ETFs you last supplied; up to 28 can be selected.\n- Entry: RSI 30–40, closing price below 20-day SMA, and 20-day average volume >=20,000 units.\n- Dip buys: 5 levels at 5%, 10%, 15%, 20%, and 25% below first purchase price; ₹{buy_on_dip_total:,.0f} starting amount per level.\n- Normal exit: >=4% NET profit after estimated charges AND two consecutive positive but declining MACD histogram bars (light green).\n- Priority exit: if ETF has remained net-negative continuously for more than 6 months, sell at >=3% NET profit; highest-net-profit eligible ETF gets priority. Maximum one ETF sale per day.\n- Never sell at a loss. If cash is insufficient, skip the new buy; never use the protected reserve or overspend.\n- Trade-wise compounding is applied after each profitable sale, within that ETF only. Estimated MAPS NSE delivery brokerage, STT, exchange/SEBI charges, stamp duty, GST and sell-side DP charge are included; actual contract-note charges may differ. Slippage is not modelled.")
+    st.markdown(f"- Approved universe: exactly the 28 ETFs you last supplied; up to 28 can be selected.\n- Entry: closing price below 20-day SMA and 20-day average volume >=20,000 units. RSI is displayed for analysis but is NOT a BUY filter.\n- Dip buys: 5 levels at 5%, 10%, 15%, 20%, and 25% below first purchase price; ₹{buy_on_dip_total:,.0f} starting amount per level.\n- Normal exit: >=4% NET profit after estimated charges AND two consecutive positive but declining MACD histogram bars (light green).\n- Priority exit: if ETF has remained net-negative continuously for more than 6 months, sell at >=3% NET profit; highest-net-profit eligible ETF gets priority. Maximum one ETF sale per day.\n- Never sell at a loss. If cash is insufficient, skip the new buy; never use the protected reserve or overspend.\n- Trade-wise compounding is applied after each profitable sale, within that ETF only. Estimated MAPS NSE delivery brokerage, STT, exchange/SEBI charges, stamp duty, GST and sell-side DP charge are included; actual contract-note charges may differ. Slippage is not modelled.")
     if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
         if bt_start >= bt_end:
             st.error("Start date must be earlier than end date.")
@@ -1655,6 +1708,10 @@ with etf_algo_tab:
                 st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
         else:
             st.caption(f"Daily backtest · {pd.Timestamp(result['data_start']).date()} to {pd.Timestamp(result['data_end']).date()} · ETFs tested: {result['symbols_tested']}")
+            st.info(f"Raw completed-candle Buy signals across tested ETFs: {result.get('total_buy_signals', 0):,}. Actual initial buys can be lower when cash is insufficient or an ETF already has an open position. Completed sells are further limited by the no-loss rule, the 4% net-profit + MACD exit confirmation, the 6-month priority-exit rule, and the maximum of one whole-ETF sale per day.")
+            if isinstance(result.get("diagnostics"), pd.DataFrame) and not result["diagnostics"].empty:
+                with st.expander("ETF-wise data and trade-count diagnostics", expanded=True):
+                    st.dataframe(result["diagnostics"], use_container_width=True, hide_index=True)
             c1,c2,c3,c4=st.columns(4)
             c1.metric("Completed trades", f"{result['completed_trades']:,}")
             c2.metric("Total BUY executions", f"{result['buy_executions']:,}")
@@ -1830,7 +1887,7 @@ def maps_add_indicators(df):
     with m1: maps_start = st.date_input("MAPS data start", value=datetime(2025, 1, 1).date(), key="maps_start_date")
     with m2: maps_end = st.date_input("MAPS data end", value=datetime.now().date(), key="maps_end_date")
     st.markdown("**Multi-timeframe entry logic (initial research definition)**")
-    st.markdown("- 4-hour trend filter: Close above EMA20, EMA20 above EMA50, and EMA20 rising.\n- 15-minute confirmation: Close above EMA20.\n- 5-minute trigger: RSI 30–40, Close below SMA20, and 20-bar average volume ≥20,000.\n- Signal is evaluated only after the 5-minute candle has completed; simulated fill uses the next available 5-minute candle open, not the already-known signal candle close.")
+    st.markdown("- 4-hour trend filter: Close above EMA20, EMA20 above EMA50, and EMA20 rising.\n- 15-minute confirmation: Close above EMA20.\n- 5-minute trigger: Close below SMA20 and 20-bar average volume ≥20,000. RSI is not a BUY filter.\n- Signal is evaluated only after the 5-minute candle has completed; simulated fill uses the next available 5-minute candle open, not the already-known signal candle close.")
     if st.button("Fetch MAPS candles & evaluate multi-timeframe signals", type="primary", use_container_width=True, key="maps_fetch_mtf"):
         if not maps_api_key or not maps_access_token:
             st.error("Enter your MAPS API Key and current Access Token first.")
@@ -1865,7 +1922,7 @@ def maps_add_indicators(df):
                     merged = pd.merge_asof(merged.sort_values("SignalTime"), a4, left_on="SignalTime", right_on="TrendTime", direction="backward")
                     merged["4h_Trend_OK"] = (merged["4h_Close"] > merged["4h_EMA20"]) & (merged["4h_EMA20"] > merged["4h_EMA50"]) & merged["4h_EMA20_RISING"].fillna(False)
                     merged["15m_Confirm_OK"] = merged["15m_Close"] > merged["15m_EMA20"]
-                    merged["5m_Trigger_OK"] = merged["RSI"].between(30,40,inclusive="both") & (merged["Close"] < merged["SMA20"]) & (merged["AVG_VOL20"] >= 20000)
+                    merged["5m_Trigger_OK"] = (merged["Close"] < merged["SMA20"]) & (merged["AVG_VOL20"] >= 20000)
                     merged["MTF_BUY_SIGNAL"] = merged["4h_Trend_OK"] & merged["15m_Confirm_OK"] & merged["5m_Trigger_OK"]
                     merged["NEXT_5M_OPEN_ENTRY"] = merged["Open"].shift(-1)
                     st.session_state["maps_mtf_result"] = {"symbol":maps_symbol,"5m":h5,"15m":h15,"60m":h60,"4h":h4,"merged":merged}
