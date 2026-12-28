@@ -1088,15 +1088,47 @@ def run_etf_algo_backtest(symbols, start_date, end_date, starting_capital=500000
             hist["RSI"] = _etf_rsi(close, 14)
             hist["SMA20"] = close.rolling(20).mean()
             hist["AVG_VOL20"] = hist["Volume"].rolling(20).mean()
-            hist["BUY_SIGNAL"] = (
+            prev_close = close.shift(1)
+            prev_sma20 = hist["SMA20"].shift(1)
+            volume_ok = hist["AVG_VOL20"] >= 20000
+
+            # Three independent entry setups. Each uses the same minimum
+            # 20-session average-volume filter; RSI and MACD are not BUY filters.
+            hist["PULLBACK_BUY"] = (
                 (close < hist["SMA20"]) &
-                (hist["AVG_VOL20"] >= 20000)
+                (close > prev_close) &
+                volume_ok
+            )
+            hist["BREAKOUT_BUY"] = (
+                (prev_close <= prev_sma20) &
+                (close > hist["SMA20"]) &
+                volume_ok
+            )
+            hist["TREND_CONTINUATION_BUY"] = (
+                (close > hist["SMA20"]) &
+                (hist["SMA20"] > prev_sma20) &
+                (close > prev_close) &
+                volume_ok
+            )
+            hist["BUY_SIGNAL"] = (
+                hist["PULLBACK_BUY"] |
+                hist["BREAKOUT_BUY"] |
+                hist["TREND_CONTINUATION_BUY"]
+            )
+            hist["BUY_SIGNAL_TYPE"] = np.select(
+                [hist["PULLBACK_BUY"], hist["BREAKOUT_BUY"], hist["TREND_CONTINUATION_BUY"]],
+                ["Pullback", "Breakout", "Trend Continuation"],
+                default=""
             )
             hist["BUY_EXEC_SIGNAL"] = hist["BUY_SIGNAL"].shift(1).fillna(False).astype(bool)
             hist["DIP_EXEC_CLOSE"] = close.shift(1)
             frames[ticker] = hist
             diagnostics.append({"ETF": ticker, "Yahoo Finance rows": len(hist),
-                                "Buy signals": int(hist["BUY_SIGNAL"].sum()), "Status": "Yahoo Finance data loaded"})
+                                "Buy signals": int(hist["BUY_SIGNAL"].sum()),
+                                "Pullback signals": int(hist["PULLBACK_BUY"].sum()),
+                                "Breakout signals": int(hist["BREAKOUT_BUY"].sum()),
+                                "Trend continuation signals": int(hist["TREND_CONTINUATION_BUY"].sum()),
+                                "Status": "Yahoo Finance data loaded"})
         except Exception as exc:
             diagnostics.append({"ETF": ticker, "Status": f"Data/indicator error: {exc}"})
     if not frames:
@@ -1670,7 +1702,7 @@ with etf_algo_tab:
         buy_on_dip_total = st.number_input("Buy amount per dip level (₹)", min_value=100, max_value=1000000, value=1000, step=100, key="etf_buy_on_dip_total")
     st.caption(f"₹1,00,000 protected reserve; available trading cash ₹{bt_capital-100000:,.0f}. Each ETF begins with ₹{initial_trade_amount:,.0f} initial budget and five ₹{buy_on_dip_total:,.0f} dip tranches. Dip levels are 5%, 10%, 15%, 20%, and 25% below the first purchase price. After a profitable trade with no dips, 100% of profit increases that ETF's next initial budget. If one or more dips were used, profit is split 50/50: half to that ETF's next initial budget and half equally across its five dip tranches. No ETF's profit is shared with another ETF.")
     st.markdown("**Backtest rules**")
-    st.markdown(f"- Approved universe: exactly the 28 ETFs you last supplied; up to 28 can be selected.\n- Entry: closing price below 20-day SMA and 20-day average volume >=20,000 units. RSI is displayed for analysis but is NOT a BUY filter.\n- Dip buys: 5 levels at 5%, 10%, 15%, 20%, and 25% below first purchase price; ₹{buy_on_dip_total:,.0f} starting amount per level.\n- Normal exit: >=4% NET profit after estimated charges AND two consecutive positive but declining MACD histogram bars (light green).\n- Priority exit: if ETF has remained net-negative continuously for more than 6 months, sell at >=3% NET profit; highest-net-profit eligible ETF gets priority. Maximum one ETF sale per day.\n- Never sell at a loss. If cash is insufficient, skip the new buy; never use the protected reserve or overspend.\n- Trade-wise compounding is applied after each profitable sale, within that ETF only. Estimated MAPS NSE delivery brokerage, STT, exchange/SEBI charges, stamp duty, GST and sell-side DP charge are included; actual contract-note charges may differ. Slippage is not modelled.")
+    st.markdown(f"- Approved universe: exactly the 28 ETFs you last supplied; up to 28 can be selected.\n- Entry: Pullback (below SMA20 with a rising close), Breakout (cross above SMA20), or Trend Continuation (above rising SMA20 with a rising close); all require 20-session average volume >=20,000 units. RSI and MACD are not BUY filters.\n- Dip buys: 5 levels at 5%, 10%, 15%, 20%, and 25% below first purchase price; ₹{buy_on_dip_total:,.0f} starting amount per level.\n- Normal exit: >=4% NET profit after estimated charges AND two consecutive positive but declining MACD histogram bars (light green).\n- Priority exit: if ETF has remained net-negative continuously for more than 6 months, sell at >=3% NET profit; highest-net-profit eligible ETF gets priority. Maximum one ETF sale per day.\n- Never sell at a loss. If cash is insufficient, skip the new buy; never use the protected reserve or overspend.\n- Trade-wise compounding is applied after each profitable sale, within that ETF only. Estimated MAPS NSE delivery brokerage, STT, exchange/SEBI charges, stamp duty, GST and sell-side DP charge are included; actual contract-note charges may differ. Slippage is not modelled.")
     if st.button("▶ Run Historical Backtest", type="primary", use_container_width=True, key="run_etf_algo_backtest"):
         if bt_start >= bt_end:
             st.error("Start date must be earlier than end date.")
@@ -1907,7 +1939,13 @@ def maps_add_indicators(df):
                     merged = pd.merge_asof(merged.sort_values("SignalTime"), a4, left_on="SignalTime", right_on="TrendTime", direction="backward")
                     merged["4h_Trend_OK"] = (merged["4h_Close"] > merged["4h_EMA20"]) & (merged["4h_EMA20"] > merged["4h_EMA50"]) & merged["4h_EMA20_RISING"].fillna(False)
                     merged["15m_Confirm_OK"] = merged["15m_Close"] > merged["15m_EMA20"]
-                    merged["5m_Trigger_OK"] = (merged["Close"] < merged["SMA20"]) & (merged["AVG_VOL20"] >= 20000)
+                    prev5_close = merged["Close"].shift(1)
+                    prev5_sma = merged["SMA20"].shift(1)
+                    vol5_ok = merged["AVG_VOL20"] >= 20000
+                    merged["5m_Pullback"] = (merged["Close"] < merged["SMA20"]) & (merged["Close"] > prev5_close) & vol5_ok
+                    merged["5m_Breakout"] = (prev5_close <= prev5_sma) & (merged["Close"] > merged["SMA20"]) & vol5_ok
+                    merged["5m_TrendContinuation"] = (merged["Close"] > merged["SMA20"]) & (merged["SMA20"] > prev5_sma) & (merged["Close"] > prev5_close) & vol5_ok
+                    merged["5m_Trigger_OK"] = merged["5m_Pullback"] | merged["5m_Breakout"] | merged["5m_TrendContinuation"]
                     merged["MTF_BUY_SIGNAL"] = merged["4h_Trend_OK"] & merged["15m_Confirm_OK"] & merged["5m_Trigger_OK"]
                     merged["NEXT_5M_OPEN_ENTRY"] = merged["Open"].shift(-1)
                     st.session_state["maps_mtf_result"] = {"symbol":maps_symbol,"5m":h5,"15m":h15,"60m":h60,"4h":h4,"merged":merged}
