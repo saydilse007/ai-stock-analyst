@@ -1563,7 +1563,7 @@ with stocks_tab:
                     combined_signal, combined_note = "Mixed / Caution", "Analyst target and MACD disagree; avoid treating bullish MACD alone as a buy signal"
                 a4.markdown(f'<div class="signal-card"><div class="signal-title">COMBINED SIGNAL</div><div class="signal-value">{combined_signal}</div><div class="signal-note">{combined_note}</div></div>', unsafe_allow_html=True)
                 ath_value = fmt_num(d.get("all_time_high"))
-                ath_drawdown = fmt_num(d.get("down_from_ath_pct"), True)
+                ath_drawdown = f'{d["down_from_ath_pct"]:.2f}%' if d.get("down_from_ath_pct") is not None else "N/A"
                 ath_date_text = pd.Timestamp(d["ath_date"]).strftime("%d %b %Y") if d.get("ath_date") is not None else "Date unavailable"
                 st.markdown(f'<div class="signal-card" style="margin-top:12px;max-width:420px"><div class="signal-title">DOWN FROM ALL-TIME HIGH</div><div class="signal-value">{ath_drawdown if d.get("down_from_ath_pct") is not None else "N/A"}</div><div class="signal-note">ATH: {ath_value} · Recorded: {ath_date_text}</div></div>', unsafe_allow_html=True)
                 st.markdown("### Distance from Daily Moving Averages")
@@ -1673,7 +1673,7 @@ with etfs_tab:
                     f2.metric("1-year return", fmt_num(fd["ret1y"], True))
                     f3.metric("Annualised volatility", fmt_num(fd["vol"], True))
                     ath_value = fmt_num(fd.get("all_time_high"))
-                    ath_drawdown = fmt_num(fd.get("down_from_ath_pct"), True)
+                    ath_drawdown = f'{fd["down_from_ath_pct"]:.2f}%' if fd.get("down_from_ath_pct") is not None else "N/A"
                     ath_date_text = pd.Timestamp(fd["ath_date"]).strftime("%d %b %Y") if fd.get("ath_date") is not None else "Date unavailable"
                     st.markdown(f'<div class="signal-card" style="margin:10px 0 16px;max-width:440px"><div class="signal-title">ETF DOWN FROM ALL-TIME HIGH</div><div class="signal-value">{ath_drawdown if fd.get("down_from_ath_pct") is not None else "N/A"}</div><div class="signal-note">ATH: ₹{ath_value} · Recorded: {ath_date_text}</div></div>', unsafe_allow_html=True)
                     st.markdown("### Distance from Daily Moving Averages")
