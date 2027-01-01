@@ -1,6 +1,6 @@
 streamlit
 streamlit-searchbox==0.1.24
-yfinance
+yfinance>=0.2.66
 pandas
 numpy
 requests

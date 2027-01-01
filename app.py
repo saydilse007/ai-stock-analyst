@@ -820,39 +820,80 @@ def analyse(symbol):
     current_ratio = safe_num(info.get("currentRatio"))
     dividend_rate = safe_num(info.get("dividendRate"))
     dividend_yield = dividend_rate / last if dividend_rate is not None and last else None  # fraction of price
-    # Analyst target retrieval: try all supported Yahoo Finance fields.
-    # Never fabricate a target. If consensus is absent, use a clearly labelled
-    # average of currently listed top-analyst targets only as a fallback.
+    # Analyst target retrieval with version-tolerant Yahoo/yfinance fallbacks.
     target = safe_num(info.get("targetMeanPrice"))
-    target_source = "Yahoo Finance consensus (targetMeanPrice)" if target is not None else None
+    target_source = "Yahoo consensus target" if target is not None else None
     analyst_count = safe_num(info.get("numberOfAnalystOpinions"))
+    target_status = "Yahoo consensus target available" if target is not None else "Consensus target missing; checking analyst tables"
+
+    def _dict_number(payload, names):
+        if not isinstance(payload, dict):
+            return None
+        for name in names:
+            value = safe_num(payload.get(name))
+            if value is not None and value > 0:
+                return value
+        lowered = {str(k).lower(): v for k, v in payload.items()}
+        for name in names:
+            value = safe_num(lowered.get(name.lower()))
+            if value is not None and value > 0:
+                return value
+        return None
+
     if target is None and not is_crypto:
         try:
             target_data = t.get_analyst_price_targets()
-            if not isinstance(target_data, dict):
-                target_data = t.analyst_price_targets
-            target = safe_num(target_data.get("mean")) if isinstance(target_data, dict) else None
+            target = _dict_number(target_data, ("mean", "median", "high"))
             if target is not None:
-                target_source = "Yahoo Finance analyst consensus"
-                analyst_count = safe_num(target_data.get("numberOfAnalysts")) or analyst_count
-        except Exception:
-            pass
+                target_source = "Yahoo analyst price-target consensus"
+                analyst_count = _dict_number(target_data, ("numberOfAnalysts", "number_of_analysts")) or analyst_count
+                target_status = "Consensus target retrieved"
+        except Exception as exc:
+            target_status = f"Consensus endpoint unavailable: {type(exc).__name__}"
+
     if target is None and not is_crypto:
         try:
             top_df = t.get_top_analysts()
-            if top_df is None or top_df.empty:
+            if top_df is None or not isinstance(top_df, pd.DataFrame) or top_df.empty:
                 top_df = t.top_analysts
-            if top_df is not None and not top_df.empty:
-                target_col = next((c for c in ("Price Target", "priceTarget", "PriceTarget") if c in top_df.columns), None)
-                if target_col:
-                    targets = pd.to_numeric(top_df[target_col], errors="coerce").dropna()
-                    targets = targets[targets > 0]
-                    if not targets.empty:
-                        target = safe_num(targets.mean())
-                        analyst_count = int(len(targets))
-                        target_source = "Average of available current Top Analyst targets (Yahoo)"
-        except Exception:
-            pass
+            if isinstance(top_df, pd.DataFrame) and not top_df.empty:
+                colmap = {str(c).strip().lower().replace("_", " "): c for c in top_df.columns}
+                target_col = colmap.get("price target") or colmap.get("pricetarget")
+                if target_col is not None:
+                    values = pd.to_numeric(top_df[target_col], errors="coerce")
+                    values = values[values > 0]
+                    if not values.empty:
+                        target = safe_num(values.mean())
+                        analyst_count = int(values.count())
+                        target_source = "Average of current Yahoo Top Analyst targets"
+                        target_status = f"Top Analyst targets retrieved ({analyst_count} firms)"
+        except Exception as exc:
+            target_status = f"Top Analysts endpoint unavailable: {type(exc).__name__}"
+
+    # Last Yahoo fallback: recent analyst actions that include an explicit target.
+    if target is None and not is_crypto:
+        try:
+            actions = t.get_upgrades_downgrades()
+            if isinstance(actions, pd.DataFrame) and not actions.empty:
+                colmap = {str(c).strip().lower().replace("_", " "): c for c in actions.columns}
+                target_col = next((colmap[k] for k in ("current price target", "pricetarget", "price target") if k in colmap), None)
+                if target_col is not None:
+                    vals = pd.to_numeric(actions[target_col], errors="coerce").dropna()
+                    vals = vals[vals > 0]
+                    if "GradeDate" in actions.columns:
+                        dates = pd.to_datetime(actions["GradeDate"], errors="coerce")
+                        recent = dates >= (pd.Timestamp.now(tz="UTC").tz_localize(None) - pd.Timedelta(days=365))
+                        vals = vals[recent.reindex(vals.index, fill_value=False)]
+                    if not vals.empty:
+                        target = safe_num(vals.mean())
+                        analyst_count = int(vals.count())
+                        target_source = "Average of recent Yahoo analyst action targets (last 12 months)"
+                        target_status = f"Recent analyst action targets retrieved ({analyst_count} records)"
+        except Exception as exc:
+            target_status = f"Analyst action endpoint unavailable: {type(exc).__name__}"
+
+    if target is None:
+        target_status = target_status or "No analyst target data returned by Yahoo Finance"
     upside = (target/last-1) if target is not None and target > 0 and last and last > 0 else None
 
     # Explainable 0–100 score. Each available category is normalized to 0–100,
@@ -1567,7 +1608,7 @@ with stocks_tab:
                 c1.metric("Last price", fmt_num(d["last"]), fmt_num(d["chg"],True) if d["chg"] is not None else None)
                 c2.metric("Fundamental + technical score", f"{d['score']}/100" if d["score"] is not None else "N/A", f"{d['score_coverage']} data factors")
                 target_display = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
-                target_help = "Yahoo Finance consensus target; if unavailable, the app may use the average of available current Top Analyst targets, clearly labelled as such."
+                target_help = "Yahoo consensus first, then current Top Analyst targets, then recent analyst action targets. The card labels the source used; no target is fabricated."
                 c3.metric("Analyst target upside", target_display, help=target_help)
                 c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
                 verdict_class = "green" if d["color"] == "green" else "red" if d["color"] == "red" else "yellow"
@@ -1577,7 +1618,7 @@ with stocks_tab:
                 target_note = (f'{d.get("target_source") or "Provider target"}'
                                + (f' · {int(d["analyst_count"])} analysts' if d.get("analyst_count") is not None else '')
                                if d["upside"] is not None else
-                               "No current analyst price targets returned by Yahoo Finance; no estimate invented")
+                               f'No Yahoo analyst target returned. Data status: {d.get("target_status", "Unavailable")}; no estimate invented')
                 a1.markdown(f'<div class="signal-card"><div class="signal-title">ANALYST TARGET UPSIDE</div><div class="signal-value">{target_signal}</div><div class="signal-note">{target_note}</div></div>', unsafe_allow_html=True)
                 a2.markdown(f'<div class="signal-card"><div class="signal-title">TECHNICAL MOMENTUM</div><div class="signal-value">{"Bullish" if d["macd_bull"] else "Bearish"}</div><div class="signal-note">MACD line vs signal line</div></div>', unsafe_allow_html=True)
                 zone_text = f'{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}' if d["buy_low"] is not None and d["buy_high"] is not None else 'Not available'
