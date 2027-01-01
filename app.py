@@ -820,14 +820,40 @@ def analyse(symbol):
     current_ratio = safe_num(info.get("currentRatio"))
     dividend_rate = safe_num(info.get("dividendRate"))
     dividend_yield = dividend_rate / last if dividend_rate is not None and last else None  # fraction of price
+    # Analyst target retrieval: try all supported Yahoo Finance fields.
+    # Never fabricate a target. If consensus is absent, use a clearly labelled
+    # average of currently listed top-analyst targets only as a fallback.
     target = safe_num(info.get("targetMeanPrice"))
+    target_source = "Yahoo Finance consensus (targetMeanPrice)" if target is not None else None
+    analyst_count = safe_num(info.get("numberOfAnalystOpinions"))
     if target is None and not is_crypto:
-        # Second source: Yahoo's separate analyst price-target data.
         try:
-            target = safe_num((t.analyst_price_targets or {}).get("mean"))
+            target_data = t.get_analyst_price_targets()
+            if not isinstance(target_data, dict):
+                target_data = t.analyst_price_targets
+            target = safe_num(target_data.get("mean")) if isinstance(target_data, dict) else None
+            if target is not None:
+                target_source = "Yahoo Finance analyst consensus"
+                analyst_count = safe_num(target_data.get("numberOfAnalysts")) or analyst_count
         except Exception:
             pass
-    upside = (target/last-1) if target and last else None
+    if target is None and not is_crypto:
+        try:
+            top_df = t.get_top_analysts()
+            if top_df is None or top_df.empty:
+                top_df = t.top_analysts
+            if top_df is not None and not top_df.empty:
+                target_col = next((c for c in ("Price Target", "priceTarget", "PriceTarget") if c in top_df.columns), None)
+                if target_col:
+                    targets = pd.to_numeric(top_df[target_col], errors="coerce").dropna()
+                    targets = targets[targets > 0]
+                    if not targets.empty:
+                        target = safe_num(targets.mean())
+                        analyst_count = int(len(targets))
+                        target_source = "Average of available current Top Analyst targets (Yahoo)"
+        except Exception:
+            pass
+    upside = (target/last-1) if target is not None and target > 0 and last and last > 0 else None
 
     # Explainable 0–100 score. Each available category is normalized to 0–100,
     # then weighted; missing fields are excluded and coverage is shown separately.
@@ -1541,14 +1567,17 @@ with stocks_tab:
                 c1.metric("Last price", fmt_num(d["last"]), fmt_num(d["chg"],True) if d["chg"] is not None else None)
                 c2.metric("Fundamental + technical score", f"{d['score']}/100" if d["score"] is not None else "N/A", f"{d['score_coverage']} data factors")
                 target_display = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
-                target_help = "Provider analyst-consensus target; unavailable when the data provider does not publish one."
+                target_help = "Yahoo Finance consensus target; if unavailable, the app may use the average of available current Top Analyst targets, clearly labelled as such."
                 c3.metric("Analyst target upside", target_display, help=target_help)
                 c4.metric("1Y volatility (annualised)", fmt_num(d["vol"],True))
                 verdict_class = "green" if d["color"] == "green" else "red" if d["color"] == "red" else "yellow"
                 st.markdown(f'<div class="verdict-panel verdict-{verdict_class}"><div style="font-size:.76rem;letter-spacing:.08em;text-transform:uppercase;font-weight:850;opacity:.8">FINAL STOCK VERDICT</div><h2>{d["verdict"]}</h2><div style="font-size:.84rem;opacity:.85">Rule-based market screen only — not a personalised investment recommendation.</div></div>', unsafe_allow_html=True)
                 a1,a2,a3,a4=st.columns(4)
                 target_signal = fmt_num(d["upside"], True) if d["upside"] is not None else "Not supplied"
-                target_note = "Analyst-consensus target from provider" if d["upside"] is not None else "No analyst target published by current data provider; no estimate invented"
+                target_note = (f'{d.get("target_source") or "Provider target"}'
+                               + (f' · {int(d["analyst_count"])} analysts' if d.get("analyst_count") is not None else '')
+                               if d["upside"] is not None else
+                               "No current analyst price targets returned by Yahoo Finance; no estimate invented")
                 a1.markdown(f'<div class="signal-card"><div class="signal-title">ANALYST TARGET UPSIDE</div><div class="signal-value">{target_signal}</div><div class="signal-note">{target_note}</div></div>', unsafe_allow_html=True)
                 a2.markdown(f'<div class="signal-card"><div class="signal-title">TECHNICAL MOMENTUM</div><div class="signal-value">{"Bullish" if d["macd_bull"] else "Bearish"}</div><div class="signal-note">MACD line vs signal line</div></div>', unsafe_allow_html=True)
                 zone_text = f'{d["buy_low"]:,.2f} – {d["buy_high"]:,.2f}' if d["buy_low"] is not None and d["buy_high"] is not None else 'Not available'
