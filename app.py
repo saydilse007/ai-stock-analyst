@@ -715,11 +715,41 @@ def render_live_search(label, placeholder, key, asset_type="stock"):
     return None
 
 
+def dma_distance_cards(data, currency="₹"):
+    """Render 20/50/100/200 DMA distance in amount and percentage."""
+    cards = []
+    for period in (20, 50, 100, 200):
+        item = data.get("dma_levels", {}).get(period, {})
+        dma = item.get("value")
+        amount = item.get("amount")
+        pct = item.get("pct")
+        if dma is None or amount is None or pct is None:
+            main = "N/A"
+            note = "Insufficient price history"
+        elif amount > 0:
+            main = f"Down {pct:.2f}%"
+            note = f"{currency}{amount:,.2f} below {period} DMA ({currency}{dma:,.2f})"
+        elif amount < 0:
+            main = f"Above {abs(pct):.2f}%"
+            note = f"{currency}{abs(amount):,.2f} above {period} DMA ({currency}{dma:,.2f})"
+        else:
+            main = "At DMA"
+            note = f"Current price equals {period} DMA ({currency}{dma:,.2f})"
+        cards.append(
+            f'<div class="signal-card"><div class="signal-title">{period} DMA DISTANCE</div>'
+            f'<div class="signal-value">{main}</div><div class="signal-note">{note}</div></div>'
+        )
+    st.markdown('<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:10px 0 16px">'
+                + ''.join(cards) + '</div>', unsafe_allow_html=True)
+
+
 def analyse(symbol):
     t = yf.Ticker(symbol)
     is_crypto = str(symbol).upper().endswith(("-INR", "-USD"))
     days = 365 if is_crypto else 252  # trading days in one year
-    hist = t.history(period="2y", interval="1d", auto_adjust=False)
+    # Pull full available listing history so the all-time-high drawdown is not
+    # mistakenly presented as a 2-year or 52-week drawdown.
+    hist = t.history(period="max", interval="1d", auto_adjust=False)
     info = {}
     try: info = t.get_info()
     except Exception: pass
@@ -728,10 +758,27 @@ def analyse(symbol):
     close = hist["Close"].dropna()
     last = safe_num(close.iloc[-1])
     prev = safe_num(close.iloc[-2]) if len(close)>1 else None
+    ath_series = hist["High"].dropna() if "High" in hist.columns else close
+    all_time_high = safe_num(ath_series.max())
+    down_from_ath_pct = ((all_time_high - last) / all_time_high * 100.0
+                         if all_time_high is not None and all_time_high > 0 and last is not None
+                         else None)
+    ath_date = ath_series.idxmax() if not ath_series.empty else None
     chg = (last/prev-1) if last and prev else None
     sma20 = safe_num(close.tail(20).mean()) if len(close)>=20 else None
     sma50 = safe_num(close.tail(50).mean()) if len(close)>=50 else None
+    sma100 = safe_num(close.tail(100).mean()) if len(close)>=100 else None
     sma200 = safe_num(close.tail(200).mean()) if len(close)>=200 else None
+    # Distance from each Daily Moving Average (DMA): positive means price is
+    # below the DMA; negative means price is trading above it.
+    dma_levels = {}
+    for dma_period, dma_value in ((20, sma20), (50, sma50), (100, sma100), (200, sma200)):
+        dma_levels[dma_period] = {
+            "value": dma_value,
+            "amount": (dma_value - last) if dma_value is not None and last is not None else None,
+            "pct": ((dma_value - last) / dma_value * 100.0)
+                   if dma_value is not None and dma_value > 0 and last is not None else None,
+        }
     delta = close.diff()
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = (-delta.clip(upper=0)).rolling(14).mean()
@@ -1515,6 +1562,12 @@ with stocks_tab:
                 else:
                     combined_signal, combined_note = "Mixed / Caution", "Analyst target and MACD disagree; avoid treating bullish MACD alone as a buy signal"
                 a4.markdown(f'<div class="signal-card"><div class="signal-title">COMBINED SIGNAL</div><div class="signal-value">{combined_signal}</div><div class="signal-note">{combined_note}</div></div>', unsafe_allow_html=True)
+                ath_value = fmt_num(d.get("all_time_high"))
+                ath_drawdown = fmt_num(d.get("down_from_ath_pct"), True)
+                ath_date_text = pd.Timestamp(d["ath_date"]).strftime("%d %b %Y") if d.get("ath_date") is not None else "Date unavailable"
+                st.markdown(f'<div class="signal-card" style="margin-top:12px;max-width:420px"><div class="signal-title">DOWN FROM ALL-TIME HIGH</div><div class="signal-value">{ath_drawdown if d.get("down_from_ath_pct") is not None else "N/A"}</div><div class="signal-note">ATH: {ath_value} · Recorded: {ath_date_text}</div></div>', unsafe_allow_html=True)
+                st.markdown("### Distance from Daily Moving Averages")
+                dma_distance_cards(d)
                 st.caption("Score is an explainable weighted heuristic, not a trained AI model. It is not a probability of return. Missing provider fields are excluded and shown as unavailable.")
                 if d["upside"] is not None and d["upside"] < 0 and d["macd_bull"]:
                     st.warning("Mixed signals: MACD momentum is bullish, but the analyst-consensus target is below the current price. Technical momentum may be improving while analysts still see limited value or downside. Treat this as Caution, not a standalone Buy signal.")
@@ -1619,6 +1672,12 @@ with etfs_tab:
                     f1.metric("Latest price", fmt_num(fd["last"]))
                     f2.metric("1-year return", fmt_num(fd["ret1y"], True))
                     f3.metric("Annualised volatility", fmt_num(fd["vol"], True))
+                    ath_value = fmt_num(fd.get("all_time_high"))
+                    ath_drawdown = fmt_num(fd.get("down_from_ath_pct"), True)
+                    ath_date_text = pd.Timestamp(fd["ath_date"]).strftime("%d %b %Y") if fd.get("ath_date") is not None else "Date unavailable"
+                    st.markdown(f'<div class="signal-card" style="margin:10px 0 16px;max-width:440px"><div class="signal-title">ETF DOWN FROM ALL-TIME HIGH</div><div class="signal-value">{ath_drawdown if fd.get("down_from_ath_pct") is not None else "N/A"}</div><div class="signal-note">ATH: ₹{ath_value} · Recorded: {ath_date_text}</div></div>', unsafe_allow_html=True)
+                    st.markdown("### Distance from Daily Moving Averages")
+                    dma_distance_cards(fd)
                     etf_verdict_class = "green" if fd["color"] == "green" else "red" if fd["color"] == "red" else "yellow"
                     st.markdown(f'<div class="verdict-panel verdict-{etf_verdict_class}"><div style="font-size:.76rem;letter-spacing:.08em;text-transform:uppercase;font-weight:850;opacity:.8">FINAL ETF VERDICT</div><h2>{fd["verdict"]}</h2><div style="font-size:.84rem;opacity:.85">Technical and available fund-data screening only. Review benchmark, holdings, liquidity and costs before making a decision.</div></div>', unsafe_allow_html=True)
                     # Display ranges in a full-width section to prevent Streamlit metric truncation.
